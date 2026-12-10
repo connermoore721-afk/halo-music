@@ -13,14 +13,34 @@
   "build": {
     "appId": "app.halomusic.player",
     "productName": "Halo Music",
-    "files": ["main.js", "preload.js", "renderer/**/*", "build/icon.png"],
-    "directories": { "output": "dist" },
-    "win": { "icon": "build/icon.png", "signAndEditExecutable": false },
-    "portable": { "artifactName": "HaloMusic-Portable.exe" },
-    "nsis": { "artifactName": "HaloMusic-Setup.exe", "oneClick": false, "allowToChangeInstallationDirectory": true }
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "build/icon.png"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "HaloMusic-Portable.exe"
+    },
+    "nsis": {
+      "artifactName": "HaloMusic-Setup.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "electronDownload": {
+      "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
+    },
+    "afterPack": "build/after-pack.js"
   },
   "devDependencies": {
-    "electron": "^33.4.11",
+    "electron": "github:castlabs/electron-releases#v39.8.10+wvcus",
     "electron-builder": "^26.0.12"
   }
 }

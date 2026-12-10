@@ -19,7 +19,7 @@ const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true
 };
 let S = { ...DEFAULTS };
 
@@ -65,6 +65,7 @@ function bindSettings() {
       S[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
       applySettings(); saveSettings();
       if (k === 'showFlow' || k === 'showList') renderAll();
+      if (k === 'builtinPlayer') { if (S.builtinPlayer) startBuiltin(); else { builtin.player?.disconnect(); builtin.player = null; builtin.ready = builtin.active = false; setBuiltinStatus('off'); } }
       if (k === 'musicVideo') { if (S.musicVideo) loadVideo(st.playback?.item); else stopVideo(); }
     });
   });
@@ -186,20 +187,45 @@ async function api(path, { method = 'GET', body, query } = {}, attempt = 0) {
 // Make sure some Spotify device is active. Spotify parks an idle player as "inactive" and then
 // refuses play/next/previous until playback is transferred to a device again.
 async function ensureDevice({ play = false } = {}) {
-  const devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-  const usable = devices.filter((d) => !d.is_restricted);
+  let devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
+  let usable = devices.filter((d) => !d.is_restricted);
   const active = usable.find((d) => d.is_active);
   if (active && !play) return active.id;
-  const dev = active || usable.find((d) => d.id === S.lastDeviceId) || usable.find((d) => d.type === 'Computer') || usable[0];
-  if (!dev) {
-    toast('No Spotify device found. Open the Spotify app on your PC or phone, then try again.');
+  let devId = active?.id;
+  // 1) Halo's own built-in player, 2) the device you used last, 3) this PC, 4) anything.
+  if (!devId && builtin.ready) devId = builtin.deviceId;
+  if (!devId) devId = (usable.find((d) => d.id === S.lastDeviceId) || usable.find((d) => d.type === 'Computer') || usable[0])?.id;
+  if (!devId) {
+    // Nothing available: start the Spotify app hidden in the background and wait for it.
+    toast('Starting Spotify in the background…');
+    const how = await window.halo.launchSpotify().catch(() => 'missing');
+    if (how !== 'missing') {
+      for (let i = 0; i < 16 && !devId; i++) {
+        await sleep(1000);
+        if (builtin.ready) { devId = builtin.deviceId; break; }
+        devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
+        devId = devices.find((d) => !d.is_restricted)?.id;
+      }
+    }
+  }
+  if (!devId) {
+    toast('Couldn’t find a way to play. Turn on “Play inside Halo” in Settings, or install the Spotify app.');
     openDeviceMenu();
     const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; throw e;
   }
-  await api('/me/player', { method: 'PUT', body: { device_ids: [dev.id], play } });
-  rememberDevice(dev.id);
-  await sleep(700);
-  return dev.id;
+  await api('/me/player', { method: 'PUT', body: { device_ids: [devId], play } });
+  rememberDevice(devId);
+  await waitForDevice(devId);
+  return devId;
+}
+// Wait (up to ~2.5s) until Spotify reports the device as the active one, instead of a fixed pause.
+async function waitForDevice(id) {
+  for (let i = 0; i < 12; i++) {
+    if (id === builtin.deviceId && builtin.active) return;
+    const p = await api('/me/player').catch(() => null);
+    if (p?.device?.id === id) return;
+    await sleep(200);
+  }
 }
 function rememberDevice(id) { if (id && S.lastDeviceId !== id) { S.lastDeviceId = id; saveSettings(); } }
 
@@ -265,6 +291,11 @@ async function poll() {
   clearTimeout(pollTimer);
   try {
     let p = await api('/me/player', { query: { additional_types: 'track,episode' } });
+    // Just picked a song: Spotify may still report the old one for a moment. Keep the new one on screen.
+    if (st.optimisticUntil > Date.now() && st.playback?.item && p?.item && (p.item.id || p.item.uri) !== (st.playback.item.id || st.playback.item.uri)) {
+      pollTimer = setTimeout(poll, 400); return;
+    }
+    const wasOptimistic = st.playback?.optimistic;
     if (!p || !p.item) {
       // Spotify went idle (no active device) or is between tracks: keep showing the last song, paused.
       const last = st.playback?.item || st.lastItem;
@@ -274,10 +305,33 @@ async function poll() {
     if (p?.item) st.lastItem = p.item;
     if (p?.device?.id && !p.idle) rememberDevice(p.device.id);
     onPlayback();
+    if (wasOptimistic && p?.item && (p.item.id || p.item.uri) === st.trackId) refreshLists(); // confirmed: get the real queue
   } catch (e) { if (e.status === 401) return; }
-  pollTimer = setTimeout(poll, document.hidden ? 6000 : 2000);
+  const fast = st.fastUntil > Date.now();
+  pollTimer = setTimeout(poll, document.hidden ? 6000 : fast ? 500 : builtin.active ? 3000 : 2000);
 }
-const refreshSoon = (ms = 350) => { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); };
+const refreshSoon = (ms = 250) => { st.fastUntil = Date.now() + 3000; clearTimeout(pollTimer); pollTimer = setTimeout(poll, Math.min(ms, 300)); };
+async function refreshLists() {
+  const seq = st.trackSeq;
+  await Promise.all([loadQueue(), loadRecent()]);
+  if (seq === st.trackSeq) renderAll();
+}
+
+// Show a song the moment you pick it, before Spotify confirms (that takes up to a second).
+function showNow(track, upcoming) {
+  if (!track) return;
+  const prev = st.playback?.item;
+  if (upcoming) st.queue = upcoming;
+  else {
+    const qi = st.queue.findIndex((t) => t.uri === track.uri);
+    if (qi >= 0) st.queue = st.queue.slice(qi + 1);
+  }
+  if (prev && prev.uri !== track.uri) st.recent = [prev, ...st.recent.filter((t) => t.uri !== prev.uri && t.uri !== track.uri)];
+  st.playback = { ...(st.playback || {}), item: track, progress_ms: 0, is_playing: true, idle: false, optimistic: true };
+  st.fetchedAt = Date.now(); st.lastItem = track;
+  st.optimisticUntil = Date.now() + 3000;
+  onPlayback();
+}
 
 function onPlayback() {
   const p = st.playback, item = p?.item;
@@ -328,11 +382,23 @@ async function onTrackChange(item) {
     .then((r) => { st.liked = !!r?.[0]; drawLike(); }).catch(() => {});
   // Queue + recent (ignore the result if another track change happened meanwhile)
   const seq = ++st.trackSeq;
-  await Promise.all([loadQueue(), loadRecent()]);
-  if (seq !== st.trackSeq) return;
-  renderAll();
+  renderAll(); // draw right away with what we know
+  preloadArt();
+  if (!st.playback?.optimistic) {
+    await Promise.all([loadQueue(), loadRecent()]);
+    if (seq !== st.trackSeq) return;
+    renderAll();
+    preloadArt();
+  }
   loadLyrics(item);
   loadVideo(item);
+}
+
+// Warm the image cache for the next few covers so they appear instantly.
+function preloadArt() {
+  st.queue.slice(0, 4).forEach((t) => {
+    [640, 300].forEach((w) => { const u = img(t.album?.images || t.images, w); if (u) { const im = new Image(); im.src = u; } });
+  });
 }
 
 let bdFlip = false;
@@ -463,9 +529,9 @@ function onCardClick(it, offset) {
 // keeps playing; otherwise play the cards from this one onward, in cover-flow order.
 async function playFlowItem(items, idx) {
   const it = items[idx]; if (!it) return;
-  const uris = items.slice(idx).map((x) => x.t.uri).filter((u) => u && !u.startsWith('spotify:local'));
-  toast(`Playing ${it.t.name}`);
-  await playTrackSmart(it.t.uri, uris);
+  const rest = items.slice(idx).filter((x) => x.t.uri && !x.t.uri.startsWith('spotify:local'));
+  showNow(it.t, rest.slice(1).map((x) => x.t));
+  await playTrackSmart(it.t.uri, rest.map((x) => x.t.uri));
 }
 async function playTrackSmart(uri, fallbackUris) {
   const ctx = st.playback?.context?.uri;
@@ -475,6 +541,90 @@ async function playTrackSmart(uri, fallbackUris) {
   }
   try { await cmd('/me/player/play', { method: 'PUT', body: { uris: fallbackUris?.length ? fallbackUris : [uri] } }); } catch {}
   refreshSoon(600);
+}
+
+// ---------------------------------------------------------------- built-in player
+// Spotify's Web Playback SDK turns Halo itself into a Spotify Connect device called "Halo Music",
+// so music plays without the Spotify app. Needs Premium, the 'streaming' permission and Widevine.
+const builtin = { player: null, deviceId: null, ready: false, active: false, status: 'off', error: '' };
+function setBuiltinStatus(status, error = '') {
+  builtin.status = status; builtin.error = error;
+  const el = $('#builtinStatus'); if (!el) return;
+  el.textContent = !S.builtinPlayer ? 'Off: uses the Spotify app'
+    : status === 'ready' ? (builtin.active ? 'Playing here' : 'Ready, no Spotify app needed')
+    : status === 'starting' ? 'Starting…'
+    : status === 'needs-login' ? 'Needs reconnect (see banner)'
+    : status === 'failed' ? `Unavailable (${error}). Using the Spotify app instead.`
+    : 'No Spotify app needed';
+}
+async function startBuiltin() {
+  if (!S.builtinPlayer || builtin.player || builtin.status === 'starting') return;
+  const info = await window.halo.authInfo();
+  if (!/\bstreaming\b/.test(info.scope || '')) {
+    setBuiltinStatus('needs-login');
+    return showBanner('Reconnect Spotify once so Halo can play music by itself, without the Spotify app.', async () => {
+      try { await window.halo.login(info.clientId); location.reload(); } catch (e) { toast(e.message); }
+    });
+  }
+  if (info.drm === 'unsupported' || info.drm === 'unavailable') return setBuiltinStatus('failed', info.drm === 'unsupported' ? 'this build can\u2019t play protected audio' : 'audio module didn\u2019t load');
+  setBuiltinStatus('starting');
+  window.onSpotifyWebPlaybackSDKReady = initBuiltin;
+  if (window.Spotify?.Player) return initBuiltin();
+  const sc = document.createElement('script'); sc.src = 'https://sdk.scdn.co/spotify-player.js';
+  sc.onerror = () => setBuiltinStatus('failed', 'couldn\u2019t reach Spotify');
+  document.head.appendChild(sc);
+}
+function initBuiltin() {
+  const player = new window.Spotify.Player({
+    name: 'Halo Music',
+    getOAuthToken: (cb) => window.halo.token().then(cb),
+    volume: (S.deviceVolumes?.builtin ?? 70) / 100
+  });
+  builtin.player = player;
+  const fail = (why) => { builtin.ready = false; setBuiltinStatus('failed', why); };
+  player.addListener('ready', ({ device_id }) => { builtin.deviceId = device_id; builtin.ready = true; setBuiltinStatus('ready'); });
+  player.addListener('not_ready', () => { builtin.ready = false; builtin.active = false; setBuiltinStatus('starting'); });
+  player.addListener('initialization_error', ({ message }) => fail(message || 'couldn\u2019t start'));
+  player.addListener('authentication_error', () => { fail('login expired'); });
+  player.addListener('account_error', () => fail('needs Spotify Premium'));
+  player.addListener('playback_error', ({ message }) => toast(`Playback problem: ${message}`));
+  player.addListener('player_state_changed', onBuiltinState);
+  player.connect().then((ok) => { if (!ok) fail('couldn\u2019t connect'); });
+  // Browsers only allow audio after a click; unlock it on the first one.
+  document.addEventListener('pointerdown', () => player.activateElement?.(), { once: true });
+}
+// The SDK reports changes instantly, so the screen updates without waiting for the next poll.
+function onBuiltinState(state) {
+  if (!state) { builtin.active = false; setBuiltinStatus(builtin.ready ? 'ready' : builtin.status); return refreshSoon(); }
+  builtin.active = true; setBuiltinStatus('ready');
+  const tw = state.track_window || {}, t = tw.current_track;
+  const norm = (x) => x && { ...x, type: x.type || 'track', id: x.id || x.uri?.split(':').pop() };
+  const item = norm(t);
+  if (!item) return;
+  st.playback = {
+    ...(st.playback || {}), item, idle: false, optimistic: false,
+    is_playing: !state.paused, progress_ms: state.position,
+    shuffle_state: state.shuffle, repeat_state: ['off', 'context', 'track'][state.repeat_mode] || 'off',
+    context: state.context?.uri ? { uri: state.context.uri } : st.playback?.context || null,
+    device: { ...(st.playback?.device || {}), id: builtin.deviceId, name: 'Halo Music', type: 'Computer', is_active: true }
+  };
+  st.fetchedAt = Date.now(); st.lastItem = item; st.optimisticUntil = 0;
+  const changed = (item.id || item.uri) !== st.trackId;
+  if (changed && tw.next_tracks?.length) { // instant queue until the full one loads
+    const next = tw.next_tracks.map(norm);
+    const known = st.queue.findIndex((q) => q.uri === item.uri);
+    st.queue = known >= 0 ? st.queue.slice(known + 1) : next;
+  }
+  onPlayback();
+  if (changed) refreshLists();
+}
+
+let bannerAction = null;
+function showBanner(text, action) {
+  if (S.bannerDismissed === text) return;
+  $('#bannerText').textContent = text; bannerAction = action; $('#banner').classList.remove('hidden');
+  $('#bannerBtn').onclick = () => bannerAction?.();
+  $('#bannerX').onclick = () => { $('#banner').classList.add('hidden'); S.bannerDismissed = text; saveSettings(); };
 }
 
 // ---------------------------------------------------------------- left list
@@ -498,11 +648,11 @@ async function renderList() {
   if (llTab === 'queue') {
     if (cur) { frag.append(headEl('Now playing'), trackRow(cur, { current: true, onClick: togglePlay })); }
     if (st.queue.length) frag.append(headEl('Up next'));
-    st.queue.slice(0, 30).forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { toast(`Playing ${t.name}`); playTrackSmart(t.uri, st.queue.slice(i).map((x) => x.uri)); } })));
+    st.queue.slice(0, 30).forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { const q = st.queue.slice(i); showNow(t, q.slice(1)); playTrackSmart(t.uri, q.map((x) => x.uri)); } })));
     if (!cur && !st.queue.length) frag.append(headEl('Queue is empty'));
   } else if (llTab === 'recent') {
     frag.append(headEl('Recently played'));
-    st.recent.forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { toast(`Playing ${t.name}`); playUris([t.uri]); } })));
+    st.recent.forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { showNow(t); playUris([t.uri]); } })));
   } else {
     frag.append(headEl('Your playlists'));
     const pls = await loadPlaylists();
@@ -529,6 +679,7 @@ async function togglePlay() {
   }
   const playing = p.is_playing;
   p.progress_ms = progressNow(); st.fetchedAt = Date.now(); p.is_playing = !playing; onPlayback();
+  if (builtinActive()) { await builtin.player.togglePlay(); return; }
   try {
     if (playing) await cmd('/me/player/pause', { method: 'PUT' });
     else {
@@ -543,7 +694,10 @@ async function togglePlay() {
   refreshSoon(700);
 }
 
+const builtinActive = () => builtin.ready && builtin.active && st.playback?.device?.id === builtin.deviceId;
 async function nextTrack() {
+  if (st.queue[0]) showNow(st.queue[0]);
+  if (builtinActive()) { await builtin.player.nextTrack(); return refreshSoon(); }
   try { await cmd('/me/player/next', { method: 'POST' }, { quiet403: true }); }
   catch (e) {
     if (e.handled) return refreshSoon(500);
@@ -554,6 +708,7 @@ async function nextTrack() {
   refreshSoon(500);
 }
 async function prevTrack() {
+  if (builtinActive()) { await builtin.player.previousTrack(); return refreshSoon(); } // SDK applies the same 'restart first' rule
   if (progressNow() > 4000) { // same as Spotify: first press restarts the song
     try { await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }); st.playback.progress_ms = 0; st.fetchedAt = Date.now(); } catch {}
     return refreshSoon(500);
@@ -563,7 +718,7 @@ async function prevTrack() {
     if (e.handled) return refreshSoon(500);
     // No previous song in Spotify's session: play the last song from your history instead.
     const last = st.recent[0];
-    if (last) { toast(`Playing ${last.name}`); await playUris([last.uri]); return; }
+    if (last) { showNow(last); await playUris([last.uri]); return; }
     try { await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }); } catch {}
   }
   refreshSoon(500);
@@ -609,7 +764,7 @@ function bindPlayer() {
     drawProgress(f * dur);
     if (done && dur) {
       const pos = Math.round(f * dur); st.playback.progress_ms = pos; st.fetchedAt = Date.now();
-      cmd('/me/player/seek', { method: 'PUT', query: { position_ms: pos } }).catch(() => {}).finally(() => refreshSoon(500));
+      (builtinActive() ? builtin.player.seek(pos) : cmd('/me/player/seek', { method: 'PUT', query: { position_ms: pos } })).catch(() => {}).finally(() => refreshSoon(500));
       lyricState.lineIdx = -2;
     }
   });
@@ -619,8 +774,9 @@ function bindPlayer() {
 let volT; const volDebounced = () => { clearTimeout(volT); volT = setTimeout(() => setVolume(st.volume, true), 160); };
 async function setVolume(v, quiet) {
   st.volume = clamp(Math.round(v), 0, 100); drawVolume(); st.volSetAt = Date.now();
-  const devId = st.playback?.device?.id;
+  const devId = builtinActive() ? 'builtin' : st.playback?.device?.id;
   if (devId) { S.deviceVolumes = { ...(S.deviceVolumes || {}), [devId]: st.volume }; clearTimeout(setVolume.t); setVolume.t = setTimeout(saveSettings, 800); }
+  if (builtinActive()) { builtin.player.setVolume(st.volume / 100); return; }
   try { await cmd('/me/player/volume', { method: 'PUT', query: { volume_percent: st.volume } }); }
   catch (e) { if (!quiet && e.status === 403) toast('This device does not allow volume control.'); }
 }
@@ -719,7 +875,7 @@ async function runSearch(q) {
     c.onclick = (e) => {
       if (e.target.closest('.add-q')) { e.stopPropagation(); return addToQueue(o.uri, o.name); }
       if (c.dataset.kind === 'artist') return openArtist(o, q);
-      if (c.dataset.kind === 'track') { o.album?.uri ? playContext(o.album.uri, o.uri) : playUris([o.uri]); }
+      if (c.dataset.kind === 'track') { showNow(o, []); o.album?.uri ? playContext(o.album.uri, o.uri) : playUris([o.uri]); }
       else playContext(o.uri);
       toast(`Playing ${o.name}`);
     };
@@ -1052,6 +1208,8 @@ async function start() {
     if (st.me.product && st.me.product !== 'premium') toast('Heads up: Spotify only allows playback control for Premium accounts.');
   } catch (e) { if (e.status === 401) return; }
   poll();
+  setBuiltinStatus('off');
+  startBuiltin();
 }
 
 (async function boot() {

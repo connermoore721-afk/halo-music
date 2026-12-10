@@ -1,6 +1,8 @@
 // Halo Music — Electron main process
 // Handles: window, Spotify OAuth (Authorization Code + PKCE via loopback), token storage/refresh, lyrics lookup.
-const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
+const electron = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session } = electron;
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -17,10 +19,13 @@ const SCOPES = [
   'user-library-modify',
   'playlist-read-private',
   'playlist-read-collaborative',
-  'user-read-private'
+  'user-read-private',
+  'user-read-email',
+  'streaming' // lets Halo play music itself (Web Playback SDK), no Spotify app needed
 ].join(' ');
 
 let win;
+let drmStatus = electron.components ? 'pending' : 'unsupported';
 const storeFile = () => path.join(app.getPath('userData'), 'halo-store.json');
 
 function readStore() {
@@ -89,7 +94,8 @@ function saveTokens(data) {
   return writeStore({
     accessToken: data.access_token,
     refreshToken: data.refresh_token || store.refreshToken,
-    expiresAt: Date.now() + (data.expires_in - 60) * 1000
+    expiresAt: Date.now() + (data.expires_in - 60) * 1000,
+    scope: data.scope || store.scope || ''
   });
 }
 
@@ -162,7 +168,7 @@ ipcMain.handle('auth:token', async () => {
 
 ipcMain.handle('auth:info', () => {
   const s = readStore();
-  return { clientId: s.clientId || '', loggedIn: !!s.refreshToken, redirectUri: REDIRECT_URI };
+  return { clientId: s.clientId || '', loggedIn: !!s.refreshToken, redirectUri: REDIRECT_URI, scope: s.scope || '', drm: drmStatus };
 });
 ipcMain.handle('auth:logout', () => { writeStore({ accessToken: null, refreshToken: null, expiresAt: 0 }); return true; });
 
@@ -220,6 +226,20 @@ ipcMain.handle('video:search', async (_e, { title, artist }) => {
   return ids;
 });
 
+// ---------- Fallback: start the Spotify app hidden in the background ----------
+ipcMain.handle('spotify:launch', async () => {
+  const candidates = [
+    process.env.APPDATA && path.join(process.env.APPDATA, 'Spotify', 'Spotify.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'Spotify.exe')
+  ].filter(Boolean);
+  for (const exe of candidates) {
+    if (fs.existsSync(exe)) {
+      try { spawn(exe, ['--minimized'], { detached: true, stdio: 'ignore' }).unref(); return 'started'; } catch {}
+    }
+  }
+  try { await shell.openExternal('spotify:'); return 'uri'; } catch { return 'missing'; }
+});
+
 // ---------- Window controls ----------
 ipcMain.on('win:minimize', () => win && win.minimize());
 ipcMain.on('win:maximize', () => { if (!win) return; win.isMaximized() ? win.unmaximize() : win.maximize(); });
@@ -232,7 +252,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // YouTube refuses embedded playback (error 153) without a Referer, and pages loaded from
     // a local file don't send one. Give the embed requests a normal web Referer.
     session.defaultSession.webRequest.onBeforeSendHeaders(
@@ -243,6 +263,14 @@ if (!app.requestSingleInstanceLock()) {
         cb({ requestHeaders: h });
       }
     );
+    // castlabs Electron fetches the Widevine module that Spotify's protected audio needs.
+    // Don't let a slow or failed download stop the app from opening.
+    if (electron.components) {
+      try {
+        await Promise.race([electron.components.whenReady(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15000))]);
+        drmStatus = 'ready';
+      } catch (e) { drmStatus = 'unavailable'; console.warn('Widevine not ready:', e.message); }
+    }
     createWindow();
   });
   app.on('window-all-closed', () => app.quit());

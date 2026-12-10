@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; connect-src https://api.spotify.com; frame-src https://www.youtube-nocookie.com; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; connect-src https: wss:; media-src 'self' blob: https:; frame-src https://www.youtube-nocookie.com https://sdk.scdn.co; style-src 'self' 'unsafe-inline'; script-src 'self' https://sdk.scdn.co" />
   <title>Halo Music</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -188,7 +188,12 @@
         </div>
 
         <div class="st-label">Playback</div>
-        <div class="st-group" id="stDevices"></div>
+        <div class="st-group">
+          <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m10 8.5 5.5 3.5-5.5 3.5z" fill="currentColor"/></svg></span>
+            <span style="flex:1">Play inside Halo<div class="st-sub" id="builtinStatus">No Spotify app needed</div></span>
+            <input type="checkbox" class="toggle" data-set="builtinPlayer"></label>
+        </div>
+        <div class="st-group" id="stDevices" style="margin-top:8px"></div>
 
         <div class="st-label">Account</div>
         <div class="st-group">
@@ -209,6 +214,7 @@
       <button class="ly-close btn-glass" id="lyClose">Close lyrics</button>
     </section>
 
+    <div id="banner" class="glass hidden"><span id="bannerText"></span><button class="btn-primary sm" id="bannerBtn">Reconnect</button><button class="banner-x" id="bannerX" title="Dismiss">✕</button></div>
     <div id="toast" class="glass"></div>
   </main>
 

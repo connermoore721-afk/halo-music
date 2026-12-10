@@ -16,9 +16,12 @@ You only do this once. The app remembers your login.
 
 ## How playback works
 
-Halo is a remote control for Spotify, like the "Connect" menu in Spotify itself. Keep the **Spotify app open** on your PC, phone or a speaker. Halo shows what's playing and controls it. Click the green Spotify button at the left of the player bar to choose which device plays.
+Halo plays music **by itself**. You don't need to open the Spotify app. It shows up in Spotify's device list as **"Halo Music"**.
 
-- Spotify allows play, pause, skip, seek and volume control only for **Premium** accounts.
+- If you used Halo before this version, click **Reconnect** on the banner at the top once. Spotify needs one extra permission for in-app playback.
+- The first time it starts, Halo downloads a small audio module (Widevine) that Spotify's protected music needs. This takes a few seconds.
+- If the built-in player can't start on your PC, Halo starts the Spotify app **minimized in the background** and plays through it instead. **Settings → Playback → Play inside Halo** shows which one is in use.
+- Spotify only allows play, pause, skip, seek and volume control for **Premium** accounts.
 - Lyrics come from LRCLIB, a free, open lyrics database. Some songs have no synced lyrics.
 
 ## Shortcuts
@@ -34,7 +37,7 @@ Halo is a remote control for Spotify, like the "Connect" menu in Spotify itself.
 | F | Fullscreen |
 | , | Settings |
 | M | Mute |
-| Scroll over the covers | Browse the cover flow |
+| Scroll over the covers | Browse; stop on one for 2 seconds to play it |
 
 ## Building from source
 
