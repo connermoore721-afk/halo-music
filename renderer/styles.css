@@ -533,3 +533,15 @@ body.video-on #bdVideo { opacity: 1; }
 body.video-on .bd-art { opacity: 0 !important; }
 body.video-on .bd-glow { opacity: .18; }
 body.video-on .bd-vignette { background: radial-gradient(ellipse at 50% 45%, transparent 35%, rgba(0, 0, 0, .6)), linear-gradient(180deg, rgba(0,0,0,.25), transparent 30%, transparent 70%, rgba(0,0,0,.35)); }
+
+/* Cover flow: ring that fills while a scrolled-to card is about to play */
+.card-art::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; z-index: 3; pointer-events: none; opacity: 0;
+  padding: 4px; background: conic-gradient(#fff calc(var(--p, 0) * 1%), rgba(255, 255, 255, .15) 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  transition: opacity .25s;
+}
+@property --p { syntax: "<number>"; inherits: false; initial-value: 0; }
+.card.arming .card-art::before { opacity: 1; animation: armRing 2s linear forwards; }
+@keyframes armRing { from { --p: 0; } to { --p: 100; } }
+.card.arming .card-cap::after { content: "Playing in a moment…"; display: block; font-size: 11.5px; color: var(--fg3); margin-top: 4px; }

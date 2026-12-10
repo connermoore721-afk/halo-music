@@ -183,24 +183,52 @@ async function api(path, { method = 'GET', body, query } = {}, attempt = 0) {
   return data;
 }
 
-// Player commands, with a friendly fallback when no device is active.
-async function cmd(path, opts = {}) {
+// Make sure some Spotify device is active. Spotify parks an idle player as "inactive" and then
+// refuses play/next/previous until playback is transferred to a device again.
+async function ensureDevice({ play = false } = {}) {
+  const devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
+  const usable = devices.filter((d) => !d.is_restricted);
+  const active = usable.find((d) => d.is_active);
+  if (active && !play) return active.id;
+  const dev = active || usable.find((d) => d.id === S.lastDeviceId) || usable.find((d) => d.type === 'Computer') || usable[0];
+  if (!dev) {
+    toast('No Spotify device found. Open the Spotify app on your PC or phone, then try again.');
+    openDeviceMenu();
+    const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; throw e;
+  }
+  await api('/me/player', { method: 'PUT', body: { device_ids: [dev.id], play } });
+  rememberDevice(dev.id);
+  await sleep(700);
+  return dev.id;
+}
+function rememberDevice(id) { if (id && S.lastDeviceId !== id) { S.lastDeviceId = id; saveSettings(); } }
+
+function friendly(e) {
+  if (e.reason === 'PREMIUM_REQUIRED') return 'Controlling playback needs Spotify Premium.';
+  if (e.status === 429) return 'Spotify is busy (too many requests). Try again in a few seconds.';
+  return e.message || 'Spotify refused that action.';
+}
+
+// Player command: if no device is active, wake one up and retry. quiet403 lets the caller
+// handle "restriction" errors (e.g. no previous track) with its own fallback.
+async function cmd(path, opts = {}, { quiet403 = false } = {}) {
   try {
     return await api(path, opts);
   } catch (e) {
+    let err = e;
     if (e.status === 404 || e.reason === 'NO_ACTIVE_DEVICE') {
-      const devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-      const dev = devices.find((d) => !d.is_restricted);
-      if (dev) {
-        const q = { ...(opts.query || {}), device_id: dev.id };
-        return api(path, { ...opts, query: q });
-      }
-      toast('No Spotify device found — open Spotify on your PC or phone, then try again.');
-      openDeviceMenu();
-    } else if (e.status === 403) {
-      toast(e.reason === 'PREMIUM_REQUIRED' ? 'Controlling playback needs Spotify Premium.' : (e.message || 'Spotify refused that action.'));
-    } else toast(e.message);
-    throw e;
+      try {
+        const id = await ensureDevice();
+        try { return await api(path, { ...opts, query: { ...(opts.query || {}), device_id: id } }); }
+        catch (e2) {
+          if (e2.status !== 404) throw e2;
+          await sleep(900); // the device can take a moment to wake up
+          return await api(path, { ...opts, query: { ...(opts.query || {}), device_id: id } });
+        }
+      } catch (e3) { err = e3; }
+    }
+    if (!err.handled && !(quiet403 && (err.status === 403 || err.status === 400))) { toast(friendly(err)); err.handled = true; }
+    throw err;
   }
 }
 
@@ -220,11 +248,14 @@ const st = {
   seeking: false,
   volDragging: false,
   browse: 0,           // cover flow browse offset
+  lastItem: null,      // last track seen, kept while Spotify is idle
+  trackSeq: 0,
   introApplied: new Set()
 };
 
 function progressNow() {
   const p = st.playback; if (!p || !p.item) return 0;
+  if (!p.item.duration_ms) return p.progress_ms || 0;
   const base = p.progress_ms || 0;
   return clamp(base + (p.is_playing ? Date.now() - st.fetchedAt : 0), 0, p.item.duration_ms);
 }
@@ -233,11 +264,18 @@ let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
   try {
-    const p = await api('/me/player', { query: { additional_types: 'track,episode' } });
+    let p = await api('/me/player', { query: { additional_types: 'track,episode' } });
+    if (!p || !p.item) {
+      // Spotify went idle (no active device) or is between tracks: keep showing the last song, paused.
+      const last = st.playback?.item || st.lastItem;
+      p = last ? { ...(st.playback || {}), ...(p || {}), item: last, is_playing: false, progress_ms: st.playback?.progress_ms ?? 0, idle: true } : p;
+    }
     st.playback = p; st.fetchedAt = Date.now();
+    if (p?.item) st.lastItem = p.item;
+    if (p?.device?.id && !p.idle) rememberDevice(p.device.id);
     onPlayback();
   } catch (e) { if (e.status === 401) return; }
-  pollTimer = setTimeout(poll, document.hidden ? 5000 : 1500);
+  pollTimer = setTimeout(poll, document.hidden ? 6000 : 2000);
 }
 const refreshSoon = (ms = 350) => { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); };
 
@@ -282,12 +320,16 @@ async function onTrackChange(item) {
   else { artPalette = null; applySettings(); }
   // Lyrics overlay meta
   $('#lyArt').src = art || ''; $('#lyTitle').textContent = item?.name || ''; $('#lyArtist').textContent = item ? artists(item) : '';
-  st.browse = 0;
+  st.browse = 0; clearTimeout(dwellTimer); $$('.card.arming').forEach((c) => c.classList.remove('arming'));
   // Liked?
   st.liked = false; drawLike();
-  if (item?.type === 'track' && item.id) api('/me/tracks/contains', { query: { ids: item.id } }).then((r) => { st.liked = !!r?.[0]; drawLike(); }).catch(() => {});
-  // Queue + recent
+  if (item?.type === 'track' && item.id) api('/me/tracks/contains', { query: { ids: item.id } })
+    .catch(() => api('/me/library/contains', { query: { uris: item.uri } }))
+    .then((r) => { st.liked = !!r?.[0]; drawLike(); }).catch(() => {});
+  // Queue + recent (ignore the result if another track change happened meanwhile)
+  const seq = ++st.trackSeq;
   await Promise.all([loadQueue(), loadRecent()]);
+  if (seq !== st.trackSeq) return;
   renderAll();
   loadLyrics(item);
   loadVideo(item);
@@ -319,7 +361,7 @@ async function loadPlaylists() {
 
 // ---------------------------------------------------------------- cover flow
 function flowItems() {
-  const cur = st.playback?.item;
+  const cur = st.playback?.item || st.lastItem;
   if (!cur) return [];
   const before = st.recent.slice(0, 4).reverse().map((t) => ({ t, kind: 'recent' }));
   const after = st.queue.slice(0, 8).map((t, i) => ({ t, kind: 'queue', qi: i }));
@@ -388,26 +430,51 @@ function layoutFlow() {
   }));
 }
 
-let browseTimer;
-function browseBy(d) {
-  st.browse += d; layoutFlow();
-  clearTimeout(browseTimer); browseTimer = setTimeout(() => { st.browse = 0; layoutFlow(); }, 6000);
+// Scrolling the cover flow: whichever card you stay on for 2 seconds starts playing.
+const DWELL_MS = 2000;
+let dwellTimer;
+function focusCard(offset) {
+  st.browse = offset; layoutFlow();
+  clearTimeout(dwellTimer);
+  $$('.card.arming').forEach((c) => c.classList.remove('arming'));
+  if (st.browse === 0) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const el = $$('.card', $('#flow')).find((c) => c.dataset.key !== 'dead' && c._offset === st.browse);
+    if (el) { el.classList.remove('arming'); void el.offsetWidth; el.classList.add('arming'); }
+  }));
+  dwellTimer = setTimeout(() => {
+    const items = flowItems(), curIdx = items.findIndex((x) => x.kind === 'current');
+    const idx = curIdx + st.browse;
+    $$('.card.arming').forEach((c) => c.classList.remove('arming'));
+    if (items[idx] && st.browse !== 0) playFlowItem(items, idx);
+  }, DWELL_MS);
+}
+function browseBy(d) { focusCard(st.browse + d); }
+
+function onCardClick(it, offset) {
+  if (offset !== st.browse) return focusCard(offset);   // bring it to the middle (plays after 2s)
+  clearTimeout(dwellTimer);
+  if (it.kind === 'current') return togglePlay();
+  const items = flowItems(); const curIdx = items.findIndex((x) => x.kind === 'current');
+  playFlowItem(items, curIdx + offset);
 }
 
-async function onCardClick(it, offset) {
-  const rel = offset - st.browse;
-  if (rel !== 0) { st.browse = offset; layoutFlow(); clearTimeout(browseTimer); browseTimer = setTimeout(() => { st.browse = 0; layoutFlow(); }, 6000); return; }
-  // Click on the focused card → play it
-  if (it.kind === 'current') return togglePlay();
-  st.browse = 0;
-  try {
-    if (it.kind === 'queue') {
-      for (let n = 0; n <= it.qi; n++) await cmd('/me/player/next', { method: 'POST' });
-    } else {
-      await cmd('/me/player/play', { method: 'PUT', body: { uris: [it.t.uri] } });
-    }
-  } catch {}
-  refreshSoon(500);
+// Play a cover-flow card. Prefer jumping inside the current playlist/album so the rest of it
+// keeps playing; otherwise play the cards from this one onward, in cover-flow order.
+async function playFlowItem(items, idx) {
+  const it = items[idx]; if (!it) return;
+  const uris = items.slice(idx).map((x) => x.t.uri).filter((u) => u && !u.startsWith('spotify:local'));
+  toast(`Playing ${it.t.name}`);
+  await playTrackSmart(it.t.uri, uris);
+}
+async function playTrackSmart(uri, fallbackUris) {
+  const ctx = st.playback?.context?.uri;
+  if (ctx && /:(playlist|album|collection)/.test(ctx)) {
+    try { await cmd('/me/player/play', { method: 'PUT', body: { context_uri: ctx, offset: { uri } } }, { quiet403: true }); refreshSoon(600); return; }
+    catch (e) { if (e.handled) { refreshSoon(600); return; } } // otherwise: song isn't in that playlist, fall through
+  }
+  try { await cmd('/me/player/play', { method: 'PUT', body: { uris: fallbackUris?.length ? fallbackUris : [uri] } }); } catch {}
+  refreshSoon(600);
 }
 
 // ---------------------------------------------------------------- left list
@@ -427,19 +494,19 @@ function trackRow(t, { current = false, onClick, delay = 0 } = {}) {
 async function renderList() {
   const box = $('#llItems'); const frag = document.createDocumentFragment();
   $$('.ll-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === llTab));
-  const cur = st.playback?.item;
+  const cur = st.playback?.item || st.lastItem;
   if (llTab === 'queue') {
     if (cur) { frag.append(headEl('Now playing'), trackRow(cur, { current: true, onClick: togglePlay })); }
     if (st.queue.length) frag.append(headEl('Up next'));
-    st.queue.slice(0, 30).forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: async () => { try { for (let n = 0; n <= i; n++) await cmd('/me/player/next', { method: 'POST' }); } catch {} refreshSoon(500); } })));
+    st.queue.slice(0, 30).forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { toast(`Playing ${t.name}`); playTrackSmart(t.uri, st.queue.slice(i).map((x) => x.uri)); } })));
     if (!cur && !st.queue.length) frag.append(headEl('Queue is empty'));
   } else if (llTab === 'recent') {
     frag.append(headEl('Recently played'));
-    st.recent.forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => playUris([t.uri]) })));
+    st.recent.forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { toast(`Playing ${t.name}`); playUris([t.uri]); } })));
   } else {
     frag.append(headEl('Your playlists'));
     const pls = await loadPlaylists();
-    pls.forEach((p, i) => frag.append(trackRow(p, { delay: i * 15, onClick: () => playContext(p.uri) })));
+    pls.forEach((p, i) => frag.append(trackRow(p, { delay: i * 15, onClick: () => { toast(`Playing ${p.name}`); playContext(p.uri); } })));
     if (!pls.length) frag.append(headEl('No playlists found'));
   }
   box.replaceChildren(frag);
@@ -455,12 +522,53 @@ function renderAll() { renderFlow(); if (S.showList) renderList(); }
 // ---------------------------------------------------------------- playback controls
 async function togglePlay() {
   const p = st.playback;
-  if (!p?.item) { openDeviceMenu(); return; }
+  if (!p?.item) {
+    // Nothing loaded at all: wake the last-used device and let Spotify resume where it left off.
+    try { await ensureDevice({ play: true }); toast('Resuming Spotify'); } catch (e) { if (!e.handled) toast(friendly(e)); }
+    return refreshSoon(800);
+  }
   const playing = p.is_playing;
   p.progress_ms = progressNow(); st.fetchedAt = Date.now(); p.is_playing = !playing; onPlayback();
-  try { await cmd(playing ? '/me/player/pause' : '/me/player/play', { method: 'PUT' }); } catch { p.is_playing = playing; onPlayback(); }
-  refreshSoon(600);
+  try {
+    if (playing) await cmd('/me/player/pause', { method: 'PUT' });
+    else {
+      try { await cmd('/me/player/play', { method: 'PUT' }, { quiet403: true }); }
+      catch (e) {
+        if (e.handled || !p.item?.uri) throw e;
+        // Spotify lost the session: start the same song again at the same spot.
+        await cmd('/me/player/play', { method: 'PUT', body: { uris: [p.item.uri], position_ms: Math.round(p.progress_ms || 0) } });
+      }
+    }
+  } catch { p.is_playing = playing; onPlayback(); }
+  refreshSoon(700);
 }
+
+async function nextTrack() {
+  try { await cmd('/me/player/next', { method: 'POST' }, { quiet403: true }); }
+  catch (e) {
+    if (e.handled) return refreshSoon(500);
+    // Spotify won't skip here (e.g. a single song played from search): play the queue ourselves.
+    if (st.queue.length) { toast(`Playing ${st.queue[0].name}`); await playUris(st.queue.map((t) => t.uri)); return; }
+    toast('Nothing up next. Search or pick a playlist to keep listening.');
+  }
+  refreshSoon(500);
+}
+async function prevTrack() {
+  if (progressNow() > 4000) { // same as Spotify: first press restarts the song
+    try { await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }); st.playback.progress_ms = 0; st.fetchedAt = Date.now(); } catch {}
+    return refreshSoon(500);
+  }
+  try { await cmd('/me/player/previous', { method: 'POST' }, { quiet403: true }); }
+  catch (e) {
+    if (e.handled) return refreshSoon(500);
+    // No previous song in Spotify's session: play the last song from your history instead.
+    const last = st.recent[0];
+    if (last) { toast(`Playing ${last.name}`); await playUris([last.uri]); return; }
+    try { await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }); } catch {}
+  }
+  refreshSoon(500);
+}
+
 async function playUris(uris) { try { await cmd('/me/player/play', { method: 'PUT', body: { uris } }); } catch {} refreshSoon(600); }
 async function playContext(context_uri, offsetUri) {
   const body = { context_uri }; if (offsetUri) body.offset = { uri: offsetUri };
@@ -472,11 +580,8 @@ async function addToQueue(uri, name) {
 
 function bindPlayer() {
   $('#btnPlay').onclick = togglePlay;
-  $('#btnNext').onclick = async () => { try { await cmd('/me/player/next', { method: 'POST' }); } catch {} refreshSoon(450); };
-  $('#btnPrev').onclick = async () => {
-    try { if (progressNow() > 4000) await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }); else await cmd('/me/player/previous', { method: 'POST' }); } catch {}
-    refreshSoon(450);
-  };
+  $('#btnNext').onclick = nextTrack;
+  $('#btnPrev').onclick = prevTrack;
   $('#btnShuffle').onclick = async () => { const v = !st.playback?.shuffle_state; try { await cmd('/me/player/shuffle', { method: 'PUT', query: { state: v } }); if (st.playback) st.playback.shuffle_state = v; onPlayback(); } catch {} refreshSoon(800); };
   $('#btnRepeat').onclick = async () => {
     const order = ['off', 'context', 'track']; const next = order[(order.indexOf(st.playback?.repeat_state || 'off') + 1) % 3];
@@ -485,7 +590,11 @@ function bindPlayer() {
   $('#btnLike').onclick = async () => {
     const it = st.playback?.item; if (!it?.id || it.type !== 'track') return;
     const v = !st.liked; st.liked = v; drawLike(); $('#btnLike').classList.add('pop'); setTimeout(() => $('#btnLike').classList.remove('pop'), 500);
-    try { await api('/me/tracks', { method: v ? 'PUT' : 'DELETE', query: { ids: it.id } }); toast(v ? 'Saved to Liked Songs' : 'Removed from Liked Songs'); }
+    try {
+      try { await api('/me/tracks', { method: v ? 'PUT' : 'DELETE', query: { ids: it.id } }); }
+      catch (e) { if (![403, 404, 410].includes(e.status)) throw e; await api('/me/library', { method: v ? 'PUT' : 'DELETE', query: { uris: it.uri } }); }
+      toast(v ? 'Saved to Liked Songs' : 'Removed from Liked Songs');
+    }
     catch (e) { st.liked = !v; drawLike(); toast(e.message); }
   };
   $('#btnMute').onclick = () => {
@@ -554,7 +663,7 @@ async function openDeviceMenu() {
       ${d.is_active ? '<span class="check"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg></span>' : ''}
     </button>`).join('') : '<div class="menu-empty">No devices found. Open the Spotify app on this PC, your phone or a speaker, then reopen this menu.</div>');
   $$('.menu-item', m).forEach((b) => b.onclick = async () => {
-    try { await api('/me/player', { method: 'PUT', body: { device_ids: [b.dataset.id], play: true } }); toast('Switched device'); } catch (e) { toast(e.message); }
+    try { await api('/me/player', { method: 'PUT', body: { device_ids: [b.dataset.id], play: true } }); rememberDevice(b.dataset.id); toast('Switched device'); } catch (e) { toast(friendly(e)); }
     closePops(); refreshSoon(800);
   });
   renderSettingsDevices(devices);
@@ -889,8 +998,8 @@ function bindUI() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); return; }
     if (typing || $('#stage').classList.contains('hidden')) return;
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'ArrowRight' && e.shiftKey) $('#btnNext').click();
-    else if (e.key === 'ArrowLeft' && e.shiftKey) $('#btnPrev').click();
+    else if (e.key === 'ArrowRight' && e.shiftKey) nextTrack();
+    else if (e.key === 'ArrowLeft' && e.shiftKey) prevTrack();
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       const dur = st.playback?.item?.duration_ms; if (!dur) return;
       const pos = clamp(progressNow() + (e.key === 'ArrowRight' ? 10000 : -10000), 0, dur);
