@@ -1,0 +1,57 @@
+# Builds the Windows app with a production Widevine signature from castlabs EVS, so Spotify will
+# stream inside Halo ("Play in Halo"), then puts the exe in Download/.
+# Needs two repository secrets: EVS_ACCOUNT_NAME and EVS_PASSWD (Settings > Secrets and variables > Actions).
+name: Build signed Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['Download/**', '**.md']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install castlabs EVS
+        run: python -m pip install --upgrade castlabs-evs
+      - name: Install dependencies
+        run: npm ci
+      - name: Build and sign
+        shell: bash
+        env:
+          EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
+          EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
+        run: npm run dist:win
+      - name: Check the signature on the finished app
+        shell: bash
+        run: python -m castlabs_evs.vmp -n verify-pkg "dist/win-unpacked"
+      - name: Publish to Download/
+        shell: bash
+        run: |
+          cp dist/HaloMusic-Portable.exe Download/HaloMusic-Portable.exe
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Download/HaloMusic-Portable.exe
+          git commit -m "Signed Windows build [skip ci]" || exit 0
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaloMusic-Portable
+          path: dist/HaloMusic-Portable.exe

@@ -26,7 +26,7 @@ const artists = (t) => (t?.artists || []).map((a) => a.name).join(', ') || t?.sh
 
 // ---------------------------------------------------------------- settings
 // Bumped whenever the app's Widevine signing changes, so a PC that was refused before tries again.
-const SIGN_REV = 1;
+const SIGN_REV = 2;
 const PLAY_IN_HALO_BLOCKED = 'Spotify refused to stream inside Halo on this PC. Turn off Play in Halo in Settings to use the Spotify app, or pick another device with the Spotify button.';
 const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
