@@ -1,0 +1,26 @@
+{
+  "name": "halo-music",
+  "productName": "Halo Music",
+  "version": "1.0.0",
+  "description": "An aesthetic desktop player for Spotify",
+  "main": "main.js",
+  "author": "Halo Music",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "app.halomusic.player",
+    "productName": "Halo Music",
+    "files": ["main.js", "preload.js", "renderer/**/*", "build/icon.png"],
+    "directories": { "output": "dist" },
+    "win": { "icon": "build/icon.png", "signAndEditExecutable": false },
+    "portable": { "artifactName": "HaloMusic-Portable.exe" },
+    "nsis": { "artifactName": "HaloMusic-Setup.exe", "oneClick": false, "allowToChangeInstallationDirectory": true }
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.0.12"
+  }
+}
