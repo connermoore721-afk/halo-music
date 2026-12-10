@@ -540,35 +540,110 @@ async function playLiked() {
 }
 
 // ---------------------------------------------------------------- cover flow
+// The cover flow holds every song of the playlist / album / Liked Songs you're playing, in order,
+// each song once. Only 7 covers are visible at a time (3 each side), and only the covers near the
+// centre exist on the page, so huge playlists stay smooth.
+const FLOW_SIDE = 3;
+const ctxCache = new Map(); // context uri -> { tracks: [], done: bool }
+const sameTrack = (a, b) => !!(a && b) && (a.uri === b.uri || (!!a.id && (a.id === b.id || a.id === b.linked_from?.id || a.linked_from?.id === b.id)));
+
+async function fetchPages(path, map, onPage, max = 2000) {
+  let url = path, query = { limit: 50 }; const out = [];
+  while (url && out.length < max) {
+    const r = await api(url, { query }); query = undefined;
+    out.push(...(r?.items || []).map(map).filter((t) => t?.uri));
+    onPage(out);
+    url = r?.next || null;
+  }
+  return out;
+}
+async function loadContextTracks(uri) {
+  if (!uri || ctxCache.has(uri)) return;
+  const entry = { tracks: [], done: false }; ctxCache.set(uri, entry);
+  const show = (list) => { entry.tracks = list.slice(); if (st.playback?.context?.uri === uri) renderFlow(); };
+  const [, kind, id] = uri.match(/^spotify:(?:user:[^:]+:)?(playlist|album|collection)(?::([^:]+))?$/) || [];
+  try {
+    if (kind === 'playlist') {
+      const map = (x) => x?.item || x?.track;
+      try { await fetchPages(`/playlists/${id}/items`, map, show); }
+      catch (e) { if (![403, 404].includes(e.status)) throw e; await fetchPages(`/playlists/${id}/tracks`, map, show); }
+    } else if (kind === 'album') {
+      const al = await api(`/albums/${id}`);
+      const withArt = (t) => t && { ...t, album: { name: al?.name, uri: al?.uri, images: al?.images || [] } };
+      show((al?.tracks?.items || []).map(withArt).filter(Boolean));
+      if (al?.tracks?.next) await fetchPages(al.tracks.next, withArt, (more) => show([...(al.tracks.items || []).map(withArt), ...more]));
+    } else if (kind === 'collection') {
+      await fetchPages('/me/tracks', (x) => x?.track, show);
+    }
+  } catch { /* not readable (e.g. a Spotify-made playlist): fall back to recent + queue */ }
+  entry.done = true;
+}
+
 function flowItems() {
   const cur = st.playback?.item || st.lastItem;
   if (!cur) return [];
-  const before = st.recent.slice(0, 4).reverse().map((t) => ({ t, kind: 'recent' }));
-  const after = st.queue.slice(0, 8).map((t, i) => ({ t, kind: 'queue', qi: i }));
-  return [...before, { t: cur, kind: 'current' }, ...after];
+  const ctxUri = st.playback?.context?.uri;
+  if (ctxUri && !ctxCache.has(ctxUri)) loadContextTracks(ctxUri);
+  const ctx = ctxCache.get(ctxUri)?.tracks || [];
+  const at = ctx.findIndex((t) => sameTrack(t, cur));
+  const R = (t) => ({ t, kind: 'recent' }), Q = (t) => ({ t, kind: 'queue' });
+  let list;
+  if (at >= 0 && !st.playback?.shuffle_state) {
+    // Songs you queued yourself play before the rest of the playlist.
+    const manual = []; for (const t of st.queue) { if (ctx.some((c) => sameTrack(c, t))) break; manual.push(t); }
+    list = [...ctx.slice(0, at).map(R), { t: cur, kind: 'current' }, ...manual.map(Q), ...ctx.slice(at + 1).map(Q)];
+  } else if (at >= 0) {
+    // Shuffled: what Spotify will actually play next first, then the rest of the playlist.
+    const played = st.recent.filter((t) => ctx.some((c) => sameTrack(c, t))).reverse();
+    list = [...played.map(R), { t: cur, kind: 'current' }, ...st.queue.map(Q), ...ctx.map(Q)];
+  } else {
+    list = [...st.recent.slice(0, 20).reverse().map(R), { t: cur, kind: 'current' }, ...st.queue.map(Q)];
+  }
+  // Each song only once (the queue repeats songs when a playlist is short). Upcoming songs win
+  // over played ones, and nearer copies over farther ones.
+  const seen = new Set([cur.uri, cur.id, cur.linked_from?.id].filter(Boolean));
+  const fresh = (x) => {
+    const keys = [x.t?.uri, x.t?.id, x.t?.linked_from?.id].filter(Boolean);
+    if (!x.t?.uri || keys.some((k) => seen.has(k))) return false;
+    keys.forEach((k) => seen.add(k)); return true;
+  };
+  const ci = list.findIndex((x) => x.kind === 'current');
+  const after = list.slice(ci + 1).filter(fresh);
+  const before = list.slice(0, ci).reverse().filter(fresh).reverse();
+  return [...before, list[ci], ...after];
 }
 
 function renderFlow() {
-  const flow = $('#flow');
-  const items = flowItems();
-  $('#flowEmpty').classList.toggle('hidden', items.length > 0);
-  const curIdx = items.findIndex((x) => x.kind === 'current');
-  const counts = {};
-  const keep = new Set();
-  const size = coverPx();
-  items.forEach((it, i) => {
-    const base = it.t.id || it.t.uri;
-    counts[base] = (counts[base] || 0) + 1;
-    const key = `${it.kind === 'recent' ? 'r' : 'q'}:${base}:${counts[base]}`;
-    const finalKey = it.kind === 'current' ? `c:${base}` : key;
-    keep.add(finalKey);
-    let el = flow.querySelector(`[data-key="${CSS.escape(finalKey)}"]`);
-    const art = img(it.t.album?.images || it.t.images, 300);
+  st.flow = flowItems();
+  st.flowCur = st.flow.findIndex((x) => x.kind === 'current');
+  $('#flowEmpty').classList.toggle('hidden', st.flow.length > 0);
+  layoutFlow();
+}
+
+const coverPx = () => Math.min(window.innerHeight * 0.30, 300) * (S.coverSize || 100) / 100;
+const flowPos = (o, size) => {
+  const a = Math.abs(o), s = Math.sign(o);
+  return { x: o === 0 ? 0 : s * (size * 0.72 + (a - 1) * size * 0.36), z: o === 0 ? 60 : -140 - a * 50, ry: o === 0 ? 0 : -s * 52 };
+};
+// Put the covers around the current browse position on the page and lay them out in 3D.
+function layoutFlow() {
+  const flow = $('#flow'), items = st.flow || [], cur = st.flowCur ?? -1, size = coverPx();
+  if (cur < 0) { st.browse = 0; $$('.card', flow).forEach((el) => el.remove()); return; }
+  st.browse = clamp(st.browse, -cur, items.length - 1 - cur);
+  const mid = cur + st.browse;
+  const lo = Math.max(0, mid - FLOW_SIDE - 2), hi = Math.min(items.length - 1, mid + FLOW_SIDE + 2);
+  const byKey = new Map($$('.card', flow).filter((c) => c.dataset.key !== 'dead').map((c) => [c.dataset.key, c]));
+  const keep = new Set(); const cards = [];
+  for (let i = lo; i <= hi; i++) {
+    const it = items[i], key = it.t.uri, off = i - cur;
+    keep.add(key);
+    let el = byKey.get(key);
     if (!el) {
-      el = document.createElement('div'); el.className = 'card'; el.dataset.key = finalKey;
+      el = document.createElement('div'); el.className = 'card'; el.dataset.key = key;
       el.innerHTML = `<div class="card-art"></div><div class="card-reflect"></div><div class="card-cap"><div class="t"></div><div class="a"></div></div>`;
-      // Enter from the side
-      el.style.transform = `translateX(${(i - curIdx) * size * 0.9 + 200}px) translateZ(-400px) rotateY(-50deg)`;
+      // Fade in from just outside the visible covers.
+      const p = flowPos(Math.sign(off - st.browse || 1) * (FLOW_SIDE + 2), size);
+      el.style.transform = `translateX(${p.x}px) translateZ(${p.z}px) rotateY(${p.ry}deg)`;
       el.style.opacity = '0';
       // Arrow keys on a focused cover browse the flow, like the scroll wheel.
       el.addEventListener('keydown', (e) => {
@@ -578,43 +653,33 @@ function renderFlow() {
       });
       flow.appendChild(el);
     }
-    $('.card-art', el).style.backgroundImage = art ? `url("${art}")` : '';
-    $('.card-reflect', el).style.backgroundImage = art ? `url("${art}")` : '';
-    $('.t', el).textContent = it.t.name; $('.a', el).textContent = artists(it.t);
-    const off = i - curIdx;
-    activatable(el, () => onCardClick(it, off), `${it.t.name}, ${artists(it.t)}${it.kind === 'current' ? ' (now playing)' : it.kind === 'recent' ? ' (played before)' : ' (up next)'}`);
-    el._offset = off;
-  });
-  $$('.card', flow).forEach((el) => {
-    if (!keep.has(el.dataset.key)) {
-      el.style.opacity = '0'; el.style.transform += ' translateZ(-300px)';
-      setTimeout(() => el.remove(), 600);
-      el.dataset.key = 'dead';
+    if (el._art !== it.t) {
+      el._art = it.t;
+      const art = img(it.t.album?.images || it.t.images, 300);
+      $('.card-art', el).style.backgroundImage = art ? `url("${art}")` : '';
+      $('.card-reflect', el).style.backgroundImage = art ? `url("${art}")` : '';
+      $('.t', el).textContent = it.t.name; $('.a', el).textContent = artists(it.t);
     }
+    activatable(el, () => onCardClick(it, off), `${it.t.name}, ${artists(it.t)}${it.kind === 'current' ? ' (now playing)' : it.kind === 'recent' ? ' (played before)' : ' (up next)'}`);
+    el._offset = off; el._current = it.kind === 'current';
+    cards.push(el);
+  }
+  byKey.forEach((el, key) => {
+    if (keep.has(key)) return;
+    el.dataset.key = 'dead'; el.style.opacity = '0'; el.style.pointerEvents = 'none'; el.tabIndex = -1;
+    setTimeout(() => el.remove(), 600);
   });
-  layoutFlow();
-}
-
-const coverPx = () => Math.min(window.innerHeight * 0.30, 300) * (S.coverSize || 100) / 100;
-function layoutFlow() {
-  const size = coverPx();
-  const cards = $$('.card', $('#flow')).filter((c) => c.dataset.key !== 'dead');
-  const minO = Math.min(0, ...cards.map((c) => c._offset)), maxO = Math.max(0, ...cards.map((c) => c._offset));
-  st.browse = clamp(st.browse, minO, maxO);
   requestAnimationFrame(() => cards.forEach((el) => {
-    const o = el._offset - st.browse, a = Math.abs(o), s = Math.sign(o);
-    const x = o === 0 ? 0 : s * (size * 0.72 + (a - 1) * size * 0.36);
-    const z = o === 0 ? 60 : -140 - a * 50;
-    const ry = o === 0 ? 0 : -s * 52;
-    el.style.transform = `translateX(${x}px) translateZ(${z}px) rotateY(${ry}deg)`;
-    el.style.opacity = a > 5 ? '0' : String(1 - Math.max(0, a - 3) * 0.35);
+    const o = el._offset - st.browse, a = Math.abs(o), p = flowPos(o, size);
+    el.style.transform = `translateX(${p.x}px) translateZ(${p.z}px) rotateY(${p.ry}deg)`;
+    el.style.opacity = a > FLOW_SIDE ? '0' : a === FLOW_SIDE ? '.7' : '1';
     el.style.zIndex = String(100 - a);
     el.style.filter = o === 0 ? 'none' : `brightness(${1 - Math.min(a, 4) * 0.12})`;
     el.classList.toggle('center', o === 0);
-    el.style.pointerEvents = a > 5 ? 'none' : '';
+    el.style.pointerEvents = a > FLOW_SIDE ? 'none' : '';
     el.tabIndex = o === 0 && S.showFlow ? 0 : -1; // one tab stop; arrows move between covers
     const badge = el.querySelector('.badge');
-    if (el.dataset.key.startsWith('c:') && st.browse !== 0) { if (!badge) $('.card-art', el).insertAdjacentHTML('afterbegin', '<span class="badge">Now playing</span>'); }
+    if (el._current && st.browse !== 0) { if (!badge) $('.card-art', el).insertAdjacentHTML('afterbegin', '<span class="badge">Now playing</span>'); }
     else if (badge) badge.remove();
   }));
 }
@@ -632,8 +697,7 @@ function focusCard(offset) {
     if (el) { el.classList.remove('arming'); void el.offsetWidth; el.classList.add('arming'); }
   }));
   dwellTimer = setTimeout(() => {
-    const items = flowItems(), curIdx = items.findIndex((x) => x.kind === 'current');
-    const idx = curIdx + st.browse;
+    const items = st.flow || [], idx = (st.flowCur ?? -1) + st.browse;
     $$('.card.arming').forEach((c) => c.classList.remove('arming'));
     if (items[idx] && st.browse !== 0) playFlowItem(items, idx);
   }, DWELL_MS);
@@ -644,15 +708,14 @@ function onCardClick(it, offset) {
   if (offset !== st.browse) return focusCard(offset);   // bring it to the middle (plays after 2s)
   clearTimeout(dwellTimer);
   if (it.kind === 'current') return togglePlay();
-  const items = flowItems(); const curIdx = items.findIndex((x) => x.kind === 'current');
-  playFlowItem(items, curIdx + offset);
+  playFlowItem(st.flow || [], (st.flowCur ?? -1) + offset);
 }
 
 // Play a cover-flow card. Prefer jumping inside the current playlist/album so the rest of it
 // keeps playing; otherwise play the cards from this one onward, in cover-flow order.
 async function playFlowItem(items, idx) {
   const it = items[idx]; if (!it) return;
-  const rest = items.slice(idx).filter((x) => x.t.uri && !x.t.uri.startsWith('spotify:local'));
+  const rest = items.slice(idx, idx + 100).filter((x) => x.t.uri && !x.t.uri.startsWith('spotify:local'));
   showNow(it.t, rest.slice(1).map((x) => x.t));
   await playTrackSmart(it.t.uri, rest.map((x) => x.t.uri));
 }
@@ -1191,7 +1254,9 @@ function tickAmbient(ms) {
   setTimeout(() => {
     if (ambKey !== key) return;
     el.classList.remove('leave');
-    el.innerHTML = text.split(/\s+/).filter(Boolean).slice(0, 10).map((w, n) => `<span style="animation-delay:${n * 45}ms">${esc(w)}</span>`).join('');
+    // Whole line, never cut off: long lines get smaller text so they still fit beside the cover.
+    el.classList.toggle('long', text.length > 34); el.classList.toggle('xlong', text.length > 64);
+    el.innerHTML = text.split(/\s+/).filter(Boolean).map((w, n) => `<span style="animation-delay:${Math.min(n, 14) * 45}ms">${esc(w)}</span>`).join('');
   }, 300);
 }
 

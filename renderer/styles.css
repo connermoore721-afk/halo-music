@@ -665,3 +665,11 @@ body.light .eq i { background: var(--accent-fg); }
   .bd-glow, .ly-glow { animation: none !important; }
 }
 body.light .card-cap .a { color: rgba(20, 20, 26, .82); }
+
+/* Ambient lyric: always show the whole line inside the window */
+#ambientLyric {
+  max-width: min(520px, calc(50vw - min(15vh, 150px) * var(--cover-scale, 1) - 70px));
+  transform: translateY(-50%) rotate(-6deg); overflow-wrap: anywhere;
+}
+#ambientLyric.long { font-size: clamp(22px, 2.5vw, 42px); line-height: 1.08; }
+#ambientLyric.xlong { font-size: clamp(18px, 1.9vw, 32px); line-height: 1.12; }
