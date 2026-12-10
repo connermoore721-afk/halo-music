@@ -768,6 +768,7 @@ function nowPlayingLayout() {
 // Scale the lyric scene to fill the right side.
 function fitScene() {
   const el = $('#ambientLyric'), fit = el?.querySelector('.sc-fit'); if (!fit) return;
+  if (el.dataset.scene === 'boxed') return; // Boxed fills the whole window instead
   if (!document.body.classList.contains('np-focus')) { fit.style.transform = ''; return; }
   const box = el.getBoundingClientRect(), w = fit.offsetWidth, h = fit.offsetHeight;
   if (!w || !h) return;
@@ -1346,21 +1347,25 @@ function wordInLine(L, i, ms) {
   const words = line.text.split(/\s+/).filter(Boolean);
   const end = L[i + 1] ? L[i + 1].t : line.t + 4000;
   const span = Math.min(end - line.t, words.length * 700) * 0.92;
-  return { words, w: clamp(Math.floor(((ms - line.t) / span) * words.length), 0, words.length - 1) };
+  const at = (t) => clamp(Math.floor(((t - line.t) / span) * words.length), 0, words.length - 1);
+  // w: read-ahead position (lines show up LYRIC_LEAD_MS early so you can sing along).
+  // hw: the word being sung right now, for highlighters; -1 until the line really starts.
+  const real = ms - LYRIC_LEAD_MS;
+  return { words, w: at(ms), hw: real < line.t ? -1 : at(real) };
 }
 function tickFx(i, ms) {
-  const L = lyricState.lines, { words, w } = wordInLine(L, i, ms);
+  const L = lyricState.lines, { words, w, hw } = wordInLine(L, i, ms);
   const style = S.lyricStyle, box = $('#lyFx');
   const built = `${style}|${lyricState.forId}`;
   if (lyricState.fxBuilt !== built || !box.firstElementChild) {
     lyricState.fxBuilt = built; lyricState.wordKey = ''; box.innerHTML = '';
     FX[style]?.build(box, L);
   }
-  const key = `${style}:${i}:${w}`;
+  const key = `${style}:${i}:${w}:${hw}`;
   if (key === lyricState.wordKey) return;
   const lineChanged = !lyricState.wordKey.startsWith(`${style}:${i}:`);
   lyricState.wordKey = key;
-  FX[style]?.update(box, { L, i, w, words, lineChanged });
+  FX[style]?.update(box, { L, i, w, hw, words, lineChanged });
 }
 const later = (fn, ms) => setTimeout(fn, ms);
 const splitWords = (t) => (t || '').split(/\s+/).filter(Boolean);
@@ -1372,7 +1377,7 @@ const FX = {
       box.innerHTML = `<div class="fx-highlight"><div class="hl-scroll">${L.map((l, k) => `<div class="hl-row" data-k="${k}">${
         splitWords(l.text).map((x, n) => `<span data-n="${n}">${esc(x)}</span>`).join(' ') || '<span class="note">♪</span>'}</div>`).join('')}</div></div>`;
     },
-    update(box, { i, w }) {
+    update(box, { i, hw: w }) {
       const rows = $$('.hl-row', box);
       rows.forEach((r, k) => {
         const d = Math.abs(k - i);
@@ -1414,7 +1419,7 @@ const FX = {
     build(box, L) {
       box.innerHTML = `<div class="fx-page-wrap"><div class="fx-page"><div class="page-text">${L.map((l, k) => splitWords(l.text).map((x, n) => `<span data-l="${k}" data-w="${n}">${esc(x)}</span>`).join(' ')).filter(Boolean).join(' <span class="pg-sep">·</span> ')}</div></div></div>`;
     },
-    update(box, { i, w }) {
+    update(box, { i, hw: w }) {
       const page = $('.fx-page', box);
       $$('.cur-line, .mark', page).forEach((el) => el.classList.remove('cur-line', 'mark'));
       $$('[data-l]', page).forEach((el) => el.classList.toggle('read', Number(el.dataset.l) < i || (Number(el.dataset.l) === i && Number(el.dataset.w) < w)));
@@ -1502,14 +1507,14 @@ function tickAmbient(ms) {
   const L = lyricState.lines, el = $('#ambientLyric');
   let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms) i = k; else break; }
   const style = S.lyricStyle, scene = AMB_SCENES.includes(style);
-  const { words, w } = wordInLine(L, i, ms);
+  const { words, w, hw } = wordInLine(L, i, ms);
   const prefix = `${lyricState.forId}|${style}|${i}|`;
-  const key = prefix + (scene ? w : '');
+  const key = prefix + (scene ? `${w}|${hw}` : '');
   if (key === ambKey) return;
   const lineChanged = !ambKey?.startsWith(prefix);
   ambKey = key; el.dataset.style = style;
   // The styles with a little scene (phone, page, card...) keep it on screen and update inside it.
-  if (scene) { el.classList.remove('leave'); return renderScene(el, style, { L, i, w, words, lineChanged }); }
+  if (scene) { el.classList.remove('leave'); return renderScene(el, style, { L, i, w, hw, words, lineChanged }); }
   if (el.dataset.scene) { delete el.dataset.scene; el.innerHTML = ''; }
   if (!lineChanged) return renderAmb(el, words, false);
   el.classList.add('leave');
@@ -1551,7 +1556,7 @@ const SCENES = {
   },
   page: {
     html: '<div class="amb-scene sc-paper"><div class="sc-text"></div></div>',
-    update(root, { L, i, w, words, lineChanged }) {
+    update(root, { L, i, hw: w, words, lineChanged }) {
       const line = (k, cls) => (L[k] ? `<p class="${cls}">${esc(L[k].text)}</p>` : '');
       $('.sc-text', root).innerHTML = line(i - 1, 'read') +
         `<p class="cur">${words.map((x, n) => `<span class="${n < w ? 'read' : n === w ? 'mark' : ''}">${esc(x)}</span>`).join(' ')}</p>` + line(i + 1, 'next');
@@ -1560,9 +1565,22 @@ const SCENES = {
   },
   highlight: {
     html: '<div class="amb-scene sc-karaoke"></div>',
-    update(root, { L, i, w, words, lineChanged }) {
-      const row = (k, cls) => (L[k] ? `<div class="sc-row ${cls}">${esc(L[k].text)}</div>` : '');
-      root.innerHTML = row(i - 1, 'prev') + `<div class="sc-row cur${lineChanged ? ' in' : ''}">${words.map((x, n) => `<span class="${n < w ? 'sung' : n === w ? 'hl' : ''}">${esc(x)}</span>`).join(' ')}</div>` + row(i + 1, 'next');
+    // The current line and the next one. One highlight pill sits on the word being sung right now
+    // and slides to the next word; it's built once per line so it never jumps or flickers.
+    update(root, { L, i, hw, words, lineChanged }) {
+      if (lineChanged || !root.querySelector('.sc-row.cur')) {
+        root.innerHTML = `<div class="sc-row cur in"><i class="sc-pill"></i>${words.map((x) => `<span>${esc(x)}</span>`).join(' ') || '♪'}</div>`
+          + (L[i + 1]?.text ? `<div class="sc-row next">${esc(L[i + 1].text)}</div>` : '');
+      }
+      const row = root.querySelector('.sc-row.cur'), pill = row.querySelector('.sc-pill');
+      const spans = [...row.querySelectorAll('span')];
+      spans.forEach((sp, n) => { sp.classList.toggle('sung', n < hw); sp.classList.toggle('on', n === hw); });
+      const sp = spans[hw];
+      if (!sp) { pill.style.opacity = '0'; return; }
+      const first = pill.style.opacity !== '1';
+      if (first) pill.style.transition = 'none'; // appear on the first word, then glide
+      Object.assign(pill.style, { left: `${sp.offsetLeft - 4}px`, top: `${sp.offsetTop}px`, width: `${sp.offsetWidth + 8}px`, height: `${sp.offsetHeight}px`, opacity: '1' });
+      if (first) { void pill.offsetWidth; pill.style.transition = ''; }
     }
   },
   boxed: {
