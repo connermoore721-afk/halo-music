@@ -19,7 +19,7 @@ const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent'
 };
 let S = { ...DEFAULTS };
 
@@ -38,6 +38,7 @@ function applySettings() {
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
   document.documentElement.style.setProperty('--blur', `${S.blur}px`);
+  document.documentElement.style.setProperty('--cover-scale', (S.coverSize / 100).toFixed(2));
   document.documentElement.style.setProperty('--video-bright', (S.videoBright / 100).toFixed(2));
   document.documentElement.style.setProperty('--glass-a', (S.glass / 100).toFixed(2));
   $('#wheels').classList.toggle('disabled', S.artColors && !!artPalette);
@@ -65,7 +66,8 @@ function bindSettings() {
       S[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
       applySettings(); saveSettings();
       if (k === 'showFlow' || k === 'showList') renderAll();
-      if (k === 'builtinPlayer') { if (S.builtinPlayer) startBuiltin(); else { builtin.player?.disconnect(); builtin.player = null; builtin.ready = builtin.active = false; setBuiltinStatus('off'); } }
+      if (k === 'coverSize') layoutFlow();
+      if (k === 'builtinPlayer') { if (S.builtinPlayer) { S.builtinUnsupported = false; builtin.givingUp = false; saveSettings(); startBuiltin(); } else { builtin.player?.disconnect(); builtin.player = null; builtin.ready = builtin.active = false; setBuiltinStatus('off'); } }
       if (k === 'musicVideo') { if (S.musicVideo) loadVideo(st.playback?.item); else stopVideo(); }
     });
   });
@@ -188,7 +190,8 @@ async function api(path, { method = 'GET', body, query } = {}, attempt = 0) {
 // refuses play/next/previous until playback is transferred to a device again.
 async function ensureDevice({ play = false } = {}) {
   let devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-  let usable = devices.filter((d) => !d.is_restricted);
+  // Leave out Halo's own built-in device unless it's actually working.
+  let usable = devices.filter((d) => !d.is_restricted && (builtin.ready || (d.id !== builtin.deviceId && d.name !== 'Halo Music')));
   const active = usable.find((d) => d.is_active);
   if (active && !play) return active.id;
   let devId = active?.id;
@@ -204,7 +207,7 @@ async function ensureDevice({ play = false } = {}) {
         await sleep(1000);
         if (builtin.ready) { devId = builtin.deviceId; break; }
         devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-        devId = devices.find((d) => !d.is_restricted)?.id;
+        devId = devices.find((d) => !d.is_restricted && d.name !== 'Halo Music')?.id;
       }
     }
   }
@@ -238,6 +241,7 @@ function friendly(e) {
 // Player command: if no device is active, wake one up and retry. quiet403 lets the caller
 // handle "restriction" errors (e.g. no previous track) with its own fallback.
 async function cmd(path, opts = {}, { quiet403 = false } = {}) {
+  if (path === '/me/player/play' && opts.body) st.lastPlayRequest = { body: opts.body, at: Date.now() };
   try {
     return await api(path, opts);
   } catch (e) {
@@ -421,10 +425,33 @@ async function loadRecent() {
     st.recent = (r?.items || []).map((x) => x.track).filter((t) => t && !seen.has(t.id) && seen.add(t.id));
   } catch { st.recent = []; }
 }
+const LIKED_ART = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b2bd9"/><stop offset="1" stop-color="#9ec5f8"/></linearGradient></defs><rect width="128" height="128" fill="url(#g)"/><path d="M64 98S30 78 30 53a17 17 0 0 1 34-6 17 17 0 0 1 34 6c0 25-34 45-34 45z" fill="#fff"/></svg>');
 async function loadPlaylists() {
   if (st.playlists) return st.playlists;
-  try { const r = await api('/me/playlists', { query: { limit: 50 } }); st.playlists = (r?.items || []).filter(Boolean); } catch { st.playlists = []; }
+  let lists = [], likedTotal = null;
+  await Promise.all([
+    api('/me/playlists', { query: { limit: 50 } }).then((r) => { lists = (r?.items || []).filter(Boolean); }).catch(() => {}),
+    api('/me/tracks', { query: { limit: 1 } }).then((r) => { likedTotal = r?.total ?? null; }).catch(() => {})
+  ]);
+  const liked = { type: 'playlist', liked: true, name: 'Liked Songs', uri: st.me?.id ? `spotify:user:${st.me.id}:collection` : '', images: [{ url: LIKED_ART }], items: likedTotal != null ? { total: likedTotal } : undefined, owner: { display_name: st.me?.display_name || '' } };
+  st.playlists = [liked, ...lists.filter((p) => !/:collection$/.test(p.uri || ''))];
   return st.playlists;
+}
+// Play Liked Songs as a whole (so it keeps going). If Spotify won't take that, play them as a list.
+async function playLiked() {
+  toast('Playing Liked Songs');
+  const ctx = st.playlists?.[0]?.uri;
+  if (ctx) {
+    try { await cmd('/me/player/play', { method: 'PUT', body: { context_uri: ctx } }, { quiet403: true }); return refreshSoon(); }
+    catch (e) { if (e.handled) return refreshSoon(); }
+  }
+  try {
+    const r = await api('/me/tracks', { query: { limit: 50 } });
+    const uris = (r?.items || []).map((x) => x.track?.uri).filter(Boolean);
+    if (uris.length) await cmd('/me/player/play', { method: 'PUT', body: { uris } });
+    else toast('No liked songs yet');
+  } catch {}
+  refreshSoon();
 }
 
 // ---------------------------------------------------------------- cover flow
@@ -443,7 +470,7 @@ function renderFlow() {
   const curIdx = items.findIndex((x) => x.kind === 'current');
   const counts = {};
   const keep = new Set();
-  const size = Math.min(window.innerHeight * 0.30, 300);
+  const size = coverPx();
   items.forEach((it, i) => {
     const base = it.t.id || it.t.uri;
     counts[base] = (counts[base] || 0) + 1;
@@ -476,8 +503,9 @@ function renderFlow() {
   layoutFlow();
 }
 
+const coverPx = () => Math.min(window.innerHeight * 0.30, 300) * (S.coverSize || 100) / 100;
 function layoutFlow() {
-  const size = Math.min(window.innerHeight * 0.30, 300);
+  const size = coverPx();
   const cards = $$('.card', $('#flow')).filter((c) => c.dataset.key !== 'dead');
   const minO = Math.min(0, ...cards.map((c) => c._offset)), maxO = Math.max(0, ...cards.map((c) => c._offset));
   st.browse = clamp(st.browse, minO, maxO);
@@ -552,7 +580,8 @@ const builtin = { player: null, deviceId: null, ready: false, active: false, sta
 function setBuiltinStatus(status, error = '') {
   builtin.status = status; builtin.error = error;
   const el = $('#builtinStatus'); if (!el) return;
-  el.textContent = !S.builtinPlayer ? 'Off: uses the Spotify app'
+  el.textContent = S.builtinUnsupported ? 'Not supported on this PC. Using the Spotify app in the background.'
+    : !S.builtinPlayer ? 'Off: uses the Spotify app'
     : status === 'ready' ? (builtin.active ? 'Playing here' : 'Ready, no Spotify app needed')
     : status === 'starting' ? 'Starting…'
     : status === 'needs-login' ? 'Needs reconnect (see banner)'
@@ -560,6 +589,7 @@ function setBuiltinStatus(status, error = '') {
     : 'No Spotify app needed';
 }
 async function startBuiltin() {
+  if (S.builtinUnsupported) return setBuiltinStatus('failed', 'Spotify won\u2019t play inside Halo on this PC');
   if (!S.builtinPlayer || builtin.player || builtin.status === 'starting') return;
   const info = await window.halo.authInfo();
   if (!/\bstreaming\b/.test(info.scope || '')) {
@@ -589,16 +619,41 @@ function initBuiltin() {
   player.addListener('initialization_error', ({ message }) => fail(message || 'couldn\u2019t start'));
   player.addListener('authentication_error', () => { fail('login expired'); });
   player.addListener('account_error', () => fail('needs Spotify Premium'));
-  player.addListener('playback_error', ({ message }) => toast(`Playback problem: ${message}`));
+  player.addListener('playback_error', ({ message }) => onBuiltinPlaybackError(message));
   player.addListener('player_state_changed', onBuiltinState);
   player.connect().then((ok) => { if (!ok) fail('couldn\u2019t connect'); });
   // Browsers only allow audio after a click; unlock it on the first one.
   document.addEventListener('pointerdown', () => player.activateElement?.(), { once: true });
 }
+// Spotify can refuse to play inside apps without a paid security signature. The SDK then reports
+// "Playback error" and skips song after song. If that happens before anything has ever played here,
+// stop the built-in player for good on this PC and play the same thing through the Spotify app.
+async function onBuiltinPlaybackError(message) {
+  if (builtin.everPlayed) return toast(`Couldn\u2019t play this song (${message || 'playback error'})`);
+  if (builtin.givingUp) return;
+  builtin.givingUp = true;
+  const player = builtin.player;
+  try { await player?.pause(); } catch {}
+  try { player?.disconnect(); } catch {}
+  builtin.player = null; builtin.ready = false; builtin.active = false;
+  S.builtinPlayer = false; S.builtinUnsupported = true; saveSettings(); applySettings();
+  setBuiltinStatus('failed', 'Spotify won\u2019t play inside Halo on this PC');
+  toast('Spotify won\u2019t play inside Halo on this PC. Using the Spotify app in the background instead.');
+  const req = st.lastPlayRequest && Date.now() - st.lastPlayRequest.at < 120000 ? st.lastPlayRequest.body : null;
+  const body = req || (st.playback?.item?.uri ? { uris: [st.playback.item.uri] } : null);
+  try {
+    const id = await ensureDevice();
+    if (body) await api('/me/player/play', { method: 'PUT', body, query: { device_id: id } });
+  } catch (e) { if (!e.handled) toast(friendly(e)); }
+  refreshSoon();
+}
+
 // The SDK reports changes instantly, so the screen updates without waiting for the next poll.
 function onBuiltinState(state) {
+  if (builtin.givingUp) return;
   if (!state) { builtin.active = false; setBuiltinStatus(builtin.ready ? 'ready' : builtin.status); return refreshSoon(); }
   builtin.active = true; setBuiltinStatus('ready');
+  if (!state.paused && state.position > 3000) builtin.everPlayed = true;
   const tw = state.track_window || {}, t = tw.current_track;
   const norm = (x) => x && { ...x, type: x.type || 'track', id: x.id || x.uri?.split(':').pop() };
   const item = norm(t);
@@ -661,7 +716,7 @@ async function autoNext(item) {
 }
 
 // ---------------------------------------------------------------- left list
-let llTab = 'queue';
+let llTab = 'recent';
 function trackRow(t, { current = false, onClick, delay = 0 } = {}) {
   const el = document.createElement('div');
   el.className = `ll-item${current ? ' current' : ''}`;
@@ -678,18 +733,17 @@ async function renderList() {
   const box = $('#llItems'); const frag = document.createDocumentFragment();
   $$('.ll-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === llTab));
   const cur = st.playback?.item || st.lastItem;
-  if (llTab === 'queue') {
-    if (cur) { frag.append(headEl('Now playing'), trackRow(cur, { current: true, onClick: togglePlay })); }
-    if (st.queue.length) frag.append(headEl('Up next'));
-    st.queue.slice(0, 30).forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { const q = st.queue.slice(i); showNow(t, q.slice(1)); playTrackSmart(t.uri, q.map((x) => x.uri)); } })));
-    if (!cur && !st.queue.length) frag.append(headEl('Queue is empty'));
-  } else if (llTab === 'recent') {
+  if (llTab === 'recent') {
     frag.append(headEl('Recently played'));
-    st.recent.forEach((t, i) => frag.append(trackRow(t, { delay: i * 18, onClick: () => { showNow(t); playUris([t.uri]); } })));
+    // Include the song on screen at the top, then your history (each song once).
+    const list = [cur, ...st.recent].filter((t, i, a) => t && a.findIndex((x) => x?.uri === t.uri) === i);
+    list.forEach((t, i) => frag.append(trackRow(t, { current: !!cur && t.uri === cur.uri && !!st.playback?.is_playing, delay: i * 18,
+      onClick: () => { if (cur && t.uri === cur.uri) return togglePlay(); const rest = list.slice(i); showNow(t, []); playUris(rest.map((x) => x.uri)); } })));
+    if (!list.length) frag.append(headEl('Nothing played yet'));
   } else {
     frag.append(headEl('Your playlists'));
     const pls = await loadPlaylists();
-    pls.forEach((p, i) => frag.append(trackRow(p, { delay: i * 15, onClick: () => { toast(`Playing ${p.name}`); playContext(p.uri); } })));
+    pls.forEach((p, i) => frag.append(trackRow(p, { delay: i * 15, onClick: () => { if (p.liked) return playLiked(); toast(`Playing ${p.name}`); playContext(p.uri); } })));
     if (!pls.length) frag.append(headEl('No playlists found'));
   }
   box.replaceChildren(frag);
@@ -1169,7 +1223,7 @@ function bindUI() {
   $('#lyClose').onclick = () => toggleLyrics(false);
   $('#searchInput').addEventListener('input', (e) => { clearTimeout(searchT); searchT = setTimeout(() => runSearch(e.target.value), 280); });
   $('#btnLogout').onclick = async () => { await window.halo.logout(); location.reload(); };
-  $$('.ll-tab').forEach((b) => b.onclick = () => { llTab = b.dataset.tab; renderList(); });
+  $$('.ll-tab').forEach((b) => b.onclick = () => { llTab = b.dataset.tab; S.listTab = llTab; saveSettings(); renderList(); });
 
   document.addEventListener('pointerdown', (e) => {
     if (!e.target.closest('#search, #deviceMenu, #btnSearch, #btnSearchTop, #btnDevices, #stDevBtn')) closePops();
@@ -1180,12 +1234,11 @@ function bindUI() {
   $('#flowWrap').addEventListener('wheel', (e) => {
     if (!(st.playback?.item || st.lastItem)) return;
     e.preventDefault();
-    if (e.ctrlKey || e.deltaX !== 0) return;
-    const notch = e.deltaMode === 1 ? Math.abs(e.deltaY) >= 1 : Math.abs(e.deltaY) >= 50; // lines / pixels
-    if (!notch) { wheelAcc = 0; return; }
+    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // pinch / sideways
     const now = Date.now();
     if (now - wheelAt > 400) wheelAcc = 0;
-    wheelAt = now; wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    wheelAt = now; wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+    // One wheel notch (~100px, or several small smooth-scroll steps adding up to it) = one cover.
     while (Math.abs(wheelAcc) >= 90) { const d = Math.sign(wheelAcc); wheelAcc -= d * 100; browseBy(d); }
   }, { passive: false });
 
@@ -1248,7 +1301,17 @@ async function start() {
     $('#stUser').textContent = `${st.me.display_name || st.me.id}${st.me.product ? ` · ${st.me.product[0].toUpperCase()}${st.me.product.slice(1)}` : ''}`;
     if (st.me.product && st.me.product !== 'premium') toast('Heads up: Spotify only allows playback control for Premium accounts.');
   } catch (e) { if (e.status === 401) return; }
+  llTab = S.listTab === 'playlists' ? 'playlists' : 'recent';
+  await loadRecent();
   poll();
+  // Nothing playing yet: show your last song (paused) and your history instead of an empty screen.
+  setTimeout(() => {
+    if (!st.playback?.item && st.recent[0]) {
+      const [last, ...rest] = st.recent; st.recent = rest; st.lastItem = last;
+      st.playback = { item: last, is_playing: false, progress_ms: 0, idle: true };
+      onPlayback();
+    } else renderList();
+  }, 900);
   setBuiltinStatus('off');
   startBuiltin();
 }

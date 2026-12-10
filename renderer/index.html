@@ -65,8 +65,7 @@
     <!-- Left: queue / library -->
     <aside id="leftList">
       <div class="ll-tabs">
-        <button class="ll-tab active" data-tab="queue">Continue Playing</button>
-        <button class="ll-tab" data-tab="recent">Recent</button>
+        <button class="ll-tab active" data-tab="recent">Recent</button>
         <button class="ll-tab" data-tab="playlists">Playlists</button>
       </div>
       <div class="ll-items" id="llItems"></div>
@@ -165,6 +164,8 @@
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>Clock<input type="checkbox" class="toggle" data-set="showClock"></label>
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><path d="M3 12h3M18 12h3M12 3v3M12 18v3"/><circle cx="12" cy="12" r="4"/></svg></span>24-hour clock<input type="checkbox" class="toggle" data-set="clock24"></label>
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="6" height="12" rx="2"/><rect x="9" y="4" width="6" height="16" rx="2"/><rect x="16" y="6" width="6" height="12" rx="2"/></svg></span>Cover flow<input type="checkbox" class="toggle" data-set="showFlow"></label>
+          <div class="st-row col"><div class="st-row-top"><span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><rect x="8" y="8" width="8" height="8" rx="2"/></svg></span>Cover size</div>
+            <input type="range" class="range" min="45" max="120" step="5" data-set="coverSize"></div>
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>Track list<input type="checkbox" class="toggle" data-set="showList"></label>
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg></span>Artwork wallpaper<input type="checkbox" class="toggle" data-set="artWallpaper"></label>
           <label class="st-row"><span class="st-ico"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor"/></svg></span>Music video background<input type="checkbox" class="toggle" data-set="musicVideo"></label>
