@@ -29,7 +29,7 @@ const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent'
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent', edgeGlow: true
 };
 let S = { ...DEFAULTS };
 
@@ -44,6 +44,7 @@ function applySettings() {
   b.classList.toggle('art-wallpaper', S.artWallpaper);
   b.classList.toggle('ly-sans', S.lyricFont === 'sans');
   b.classList.toggle('no-ambient', !S.ambientLyrics);
+  b.classList.toggle('no-edge', !S.edgeGlow);
   syncLyricMode();
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
@@ -75,7 +76,10 @@ function applySettings() {
 // Plain (unsynced) lyrics can only be shown as lines, whatever the style setting says.
 function syncLyricMode() {
   const plainOnly = !lyricState.lines.length && !!lyricState.plain;
+  const fx = !plainOnly && FX_STYLES.includes(S.lyricStyle);
   document.body.classList.toggle('ly-lines-mode', plainOnly || S.lyricStyle === 'lines');
+  document.body.classList.toggle('ly-fx', fx);
+  FX_STYLES.forEach((n) => document.body.classList.toggle(`ly-fx-${n}`, fx && S.lyricStyle === n));
 }
 // Range sliders show their value and fill up to the thumb.
 const RANGE_FMT = { coverSize: (v) => `${v}%`, videoBright: (v) => `${v}%`, blur: (v) => `${v}px`, glass: (v) => `${v}%` };
@@ -111,7 +115,7 @@ function bindSettings() {
   $$('[data-seg]').forEach((seg) => seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     S[seg.dataset.seg] = b.dataset.v; applySettings(); saveSettings();
-    if (seg.dataset.seg === 'lyricStyle') { lyricState.lineIdx = -2; renderLyricLines(); }
+    if (seg.dataset.seg === 'lyricStyle') { lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.pageFor = null; $('#lyFx').innerHTML = ''; renderLyricLines(); }
   }));
   // Color wheels
   $$('.wheel').forEach((w) => {
@@ -458,6 +462,8 @@ async function onTrackChange(item) {
   $('#pbTitle').textContent = item?.name || 'Not Playing';
   $('#pbArtist').textContent = item ? artists(item) : 'Play something in Spotify';
   const pa = $('#pbArt'); pa.style.backgroundImage = art ? `url("${art}")` : ''; pa.classList.toggle('has', !!art);
+  // The glowing border flares up when the song changes
+  if (item) { document.body.classList.remove('edge-kick'); void document.body.offsetWidth; document.body.classList.add('edge-kick'); clearTimeout(onTrackChange.kick); onTrackChange.kick = setTimeout(() => document.body.classList.remove('edge-kick'), 1200); }
   // Backdrop crossfade
   setBackdrop(art);
   // Palette
@@ -620,7 +626,7 @@ function renderFlow() {
   layoutFlow();
 }
 
-const coverPx = () => Math.min(window.innerHeight * 0.30, 300) * (S.coverSize || 100) / 100;
+const coverPx = () => Math.min(window.innerHeight * 0.30, 300) * (S.coverSize || 100) / 100 + 18; // + card frame
 const flowPos = (o, size) => {
   const a = Math.abs(o), s = Math.sign(o);
   return { x: o === 0 ? 0 : s * (size * 0.72 + (a - 1) * size * 0.36), z: o === 0 ? 60 : -140 - a * 50, ry: o === 0 ? 0 : -s * 52 };
@@ -1167,8 +1173,8 @@ async function runSearch(q) {
 // ---------------------------------------------------------------- lyrics
 const lyricState = { lines: [], plain: null, lineIdx: -2, wordKey: '', open: false, forId: null };
 async function loadLyrics(item) {
-  lyricState.lines = []; lyricState.plain = null; lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.forId = item?.id;
-  $('#lyWord').innerHTML = ''; renderLyricLines();
+  lyricState.lines = []; lyricState.plain = null; lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.forId = item?.id; lyricState.pageFor = null;
+  $('#lyWord').innerHTML = ''; $('#lyFx').innerHTML = ''; renderLyricLines();
   if (!item || item.type !== 'track') return;
   const res = await window.halo.lyrics({ title: item.name, artist: item.artists?.[0]?.name || '', album: item.album?.name, duration: item.duration_ms }).catch(() => null);
   if (lyricState.forId !== item.id) return;
@@ -1205,6 +1211,7 @@ function tickLyrics(ms) {
       if (on) inner.style.transform = `translateY(${-(on.offsetTop + on.offsetHeight / 2)}px)`;
     }
   }
+  if (document.body.classList.contains('ly-fx')) return tickFx(i, ms);
   // Word mode: spread the words of the current line across its duration
   if (document.body.classList.contains('ly-lines-mode')) return;
   const line = L[i]; const stage = $('#lyWord');
@@ -1240,8 +1247,77 @@ function toggleLyrics(force) {
   if (open) { toggleLyrics.from = document.activeElement; requestAnimationFrame(() => $('#lyClose').focus({ preventScroll: true })); }
   else if (toggleLyrics.from?.isConnected) toggleLyrics.from.focus({ preventScroll: true });
   lyricState.lineIdx = -2; lyricState.wordKey = '';
-  if (open) { $('#lyWord').innerHTML = ''; renderLyricLines(); }
+  if (open) { $('#lyWord').innerHTML = ''; $('#lyFx').innerHTML = ''; lyricState.pageFor = null; renderLyricLines(); }
 }
+
+// ---------------------------------------------------------------- extra lyric styles
+// Highlight, Pop, Page, Boxed and Messages (picked in Settings → Lyrics → Style).
+const FX_STYLES = ['highlight', 'pop', 'page', 'boxed', 'messages'];
+function wordInLine(L, i, ms) {
+  const line = L[i]; if (!line?.text) return { words: [], w: -1 };
+  const words = line.text.split(/\s+/).filter(Boolean);
+  const end = L[i + 1] ? L[i + 1].t : line.t + 4000;
+  const span = Math.min(end - line.t, words.length * 700) * 0.92;
+  return { words, w: clamp(Math.floor(((ms - line.t) / span) * words.length), 0, words.length - 1) };
+}
+function tickFx(i, ms) {
+  const L = lyricState.lines, { words, w } = wordInLine(L, i, ms);
+  const key = `${S.lyricStyle}:${i}:${w}`;
+  if (key === lyricState.wordKey) return;
+  const lineChanged = !lyricState.wordKey.startsWith(`${S.lyricStyle}:${i}:`);
+  lyricState.wordKey = key;
+  FX[S.lyricStyle]?.($('#lyFx'), { L, i, w, words, lineChanged });
+}
+const FX = {
+  // Several lines; the line being sung is bold and the current word sits in a colored pill.
+  highlight(box, { L, i, w }) {
+    const rows = [];
+    for (let k = i - 3; k <= i + 3; k++) {
+      if (k < 0 || k >= L.length) { rows.push('<div class="hl-row"></div>'); continue; }
+      const text = L[k].text || '♪';
+      if (k === i) rows.push(`<div class="hl-row cur">${text.split(/\s+/).map((x, n) => `<span class="${n < w ? 'sung' : n === w ? 'hl' : ''}">${esc(x)}</span>`).join(' ')}</div>`);
+      else rows.push(`<div class="hl-row ${k < i ? 'past' : 'next'}" style="--d:${Math.abs(k - i)}">${esc(text)}</div>`);
+    }
+    box.innerHTML = `<div class="fx-highlight">${rows.join('')}</div>`;
+  },
+  // Two or three chunky words at a time, the newest one popping in.
+  pop(box, { words, w }) {
+    const shown = w < 0 ? [] : words.slice(Math.max(0, w - 2), w + 1);
+    box.innerHTML = `<div class="fx-pop">${shown.length ? shown.map((x, n) => `<span class="${n === shown.length - 1 ? 'new' : ''}">${esc(x)}</span>`).join(' ') : '<span class="dots">• • •</span>'}</div>`;
+  },
+  // The whole song as a book page; the line being sung is bold, the current word highlighted.
+  page(box, { L, i, w }) {
+    if (lyricState.pageFor !== lyricState.forId || !box.querySelector('.fx-page')) {
+      lyricState.pageFor = lyricState.forId;
+      box.innerHTML = `<div class="fx-page"><div class="page-text">${L.map((l, k) => (l.text || '').split(/\s+/).filter(Boolean).map((x, n) => `<span data-l="${k}" data-w="${n}">${esc(x)}</span>`).join(' ')).join(' <span class="pg-sep">·</span> ')}</div></div>`;
+    }
+    const page = box.querySelector('.fx-page');
+    page.querySelectorAll('.cur-line, .mark').forEach((el) => el.classList.remove('cur-line', 'mark'));
+    page.querySelectorAll(`[data-l="${i}"]`).forEach((el) => el.classList.add('cur-line'));
+    const mark = page.querySelector(`[data-l="${i}"][data-w="${w}"]`) || page.querySelector(`[data-l="${i}"]`);
+    if (mark) { mark.classList.add('mark'); page.scrollTo({ top: Math.max(0, mark.offsetTop - page.clientHeight * 0.4), behavior: 'smooth' }); }
+  },
+  // Kinetic type: the current word in capitals in a tilted color box, the last few words beside it.
+  boxed(box, { i, w, words }) {
+    const word = w >= 0 ? words[w] : '';
+    const rot = ((w + i) % 2 ? 1 : -1) * (2 + ((w * 7 + i * 3) % 4));
+    box.innerHTML = `<div class="fx-boxed"><i class="bar b1" style="--r:${(i * 37) % 180}deg"></i><i class="bar b2" style="--r:${(i * 53 + 90) % 180}deg"></i>
+      <div class="bx-prev">${esc(words.slice(Math.max(0, w - 3), Math.max(0, w)).join(' ').toUpperCase())}</div>
+      <div class="bx-word" style="--rot:${rot}deg"><span>${esc(word.toUpperCase() || '• • •')}</span></div></div>`;
+  },
+  // Each line arrives as a chat bubble on a phone; the current one types itself out.
+  messages(box, { L, i, w, words, lineChanged }) {
+    const bubbles = [];
+    for (let k = Math.max(0, i - 7); k <= i; k++) {
+      const text = k === i ? words.slice(0, w + 1).join(' ') : L[k].text;
+      if (!text) continue;
+      bubbles.push(`<div class="bubble ${k % 2 ? 'me' : 'them'}${k === i && lineChanged ? ' new' : ''}">${esc(text)}</div>`);
+    }
+    const typing = i + 1 < L.length ? L[i + 1].text : '';
+    box.innerHTML = `<div class="fx-phone"><div class="ph-notch"></div><div class="ph-chat">${bubbles.join('') || '<div class="ph-empty">• • •</div>'}</div>
+      <div class="ph-input"><span>${esc(typing || ' ')}</span><i></i></div></div>`;
+  }
+};
 
 let ambKey = null;
 function tickAmbient(ms) {

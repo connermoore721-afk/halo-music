@@ -42,6 +42,10 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | ← / → on a focused cover | Browse the covers; Enter plays the centred one |
 | Esc | Close lyrics, search, the device menu or Settings |
 
+**Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics run 1 second ahead so you can sing along.
+
+**Glowing border**: the window edge glows in the artwork's colours while music plays (Settings → Display → Glowing border).
+
 ## Building from source
 
 ```
