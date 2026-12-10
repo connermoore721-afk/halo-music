@@ -405,7 +405,7 @@ function trackRow(t, { current = false, onClick, delay = 0 } = {}) {
   el.style.animationDelay = `${delay}ms`;
   const art = img(t.album?.images || t.images, 64);
   el.innerHTML = `${art ? `<img src="${esc(art)}" alt="">` : '<div class="ll-ph"></div>'}
-    <div class="ll-txt"><div class="ll-t">${esc(t.name)}</div><div class="ll-a">${esc(t.type === 'playlist' ? `${t.tracks?.total ?? ''} songs · ${t.owner?.display_name || ''}` : artists(t))}</div></div>
+    <div class="ll-txt"><div class="ll-t">${esc(t.name)}</div><div class="ll-a">${esc(t.type === 'playlist' ? playlistSub(t) : artists(t))}</div></div>
     ${current ? '<div class="eq"><i></i><i></i><i></i></div>' : ''}`;
   el.onclick = onClick;
   return el;
@@ -430,6 +430,10 @@ async function renderList() {
     if (!pls.length) frag.append(headEl('No playlists found'));
   }
   box.replaceChildren(frag);
+}
+function playlistSub(p) {
+  const n = p.items?.total ?? p.tracks?.total;
+  return [n != null ? `${n} song${n === 1 ? '' : 's'}` : 'Playlist', p.owner?.display_name].filter(Boolean).join(' · ');
 }
 const headEl = (t) => Object.assign(document.createElement('div'), { className: 'll-head', textContent: t });
 

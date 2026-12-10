@@ -175,7 +175,7 @@ body.no-clock #clock { opacity: 0; transform: translateY(-20px); }
 /* Left list */
 #leftList {
   position: absolute; left: 22px; top: 70px; bottom: 120px; width: 300px;
-  display: flex; flex-direction: column; gap: 10px;
+  display: flex; flex-direction: column; gap: 10px; z-index: 10;
   transition: opacity .5s var(--ease), transform .5s var(--ease);
   -webkit-mask-image: linear-gradient(180deg, #000 80%, transparent);
   mask-image: linear-gradient(180deg, #000 80%, transparent);
