@@ -115,7 +115,7 @@ function bindSettings() {
   $$('[data-seg]').forEach((seg) => seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     S[seg.dataset.seg] = b.dataset.v; applySettings(); saveSettings();
-    if (seg.dataset.seg === 'lyricStyle') { lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.pageFor = null; $('#lyFx').innerHTML = ''; renderLyricLines(); }
+    if (seg.dataset.seg === 'lyricStyle') { lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.fxBuilt = null; $('#lyFx').innerHTML = ''; renderLyricLines(); }
   }));
   // Color wheels
   $$('.wheel').forEach((w) => {
@@ -790,10 +790,16 @@ function initBuiltin() {
 // Spotify can refuse to play inside apps without a paid security signature. The SDK then reports
 // "Playback error" and skips song after song. If that happens before anything has ever played here,
 // stop the built-in player for good on this PC and play the same thing through the Spotify app.
+// A single error after real playback is treated as one bad song (Spotify skips it). A second error
+// within 90s, or any error before a song has really played, means Spotify won't stream here at all:
+// stop right away (otherwise it keeps skipping song after song) and use the Spotify app instead.
 async function onBuiltinPlaybackError(message) {
-  if (builtin.everPlayed) return toast(`Couldn\u2019t play this song (${message || 'playback error'})`);
+  const now = Date.now();
+  builtin.lastErrorAt = now;
+  builtin.errors = [...(builtin.errors || []).filter((t) => now - t < 90000), now];
   if (builtin.givingUp) return;
-  disableBuiltin('Spotify won\u2019t play inside Halo on this PC');
+  if (builtin.everPlayed && builtin.errors.length < 2) return toast(`Couldn\u2019t play this song (${message || 'playback error'}). Skipping it.`);
+  disableBuiltin('Spotify won\u2019t stream inside Halo on this PC');
   const req = st.lastPlayRequest && Date.now() - st.lastPlayRequest.at < 120000 ? st.lastPlayRequest.body : null;
   const body = req || (st.playback?.item?.uri ? { uris: [st.playback.item.uri] } : null);
   try {
@@ -821,7 +827,8 @@ function onBuiltinState(state) {
   if (builtin.givingUp) return;
   if (!state) { builtin.active = false; setBuiltinStatus(builtin.ready ? 'ready' : builtin.status); return refreshSoon(); }
   builtin.active = true; setBuiltinStatus('ready');
-  if (!state.paused && state.position > 3000) builtin.everPlayed = true;
+  // Only count it as working after 8s of real playback with no error in between.
+  if (!state.paused && state.position > 8000 && Date.now() - (builtin.lastErrorAt || 0) > 15000) builtin.everPlayed = true;
   const tw = state.track_window || {}, t = tw.current_track;
   const norm = (x) => x && { ...x, type: x.type || 'track', id: x.id || x.uri?.split(':').pop() };
   const item = norm(t);
@@ -1173,7 +1180,7 @@ async function runSearch(q) {
 // ---------------------------------------------------------------- lyrics
 const lyricState = { lines: [], plain: null, lineIdx: -2, wordKey: '', open: false, forId: null };
 async function loadLyrics(item) {
-  lyricState.lines = []; lyricState.plain = null; lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.forId = item?.id; lyricState.pageFor = null;
+  lyricState.lines = []; lyricState.plain = null; lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.forId = item?.id; lyricState.fxBuilt = null;
   $('#lyWord').innerHTML = ''; $('#lyFx').innerHTML = ''; renderLyricLines();
   if (!item || item.type !== 'track') return;
   const res = await window.halo.lyrics({ title: item.name, artist: item.artists?.[0]?.name || '', album: item.album?.name, duration: item.duration_ms }).catch(() => null);
@@ -1194,6 +1201,8 @@ function renderLyricLines() {
     const l = lyricState.lines[Number(el.dataset.i)]; if (l) seekTo(l.t);
   }));
   const none = !src.length;
+  const plainOnly = !lyricState.lines.length && !!lyricState.plain;
+  $('#lyNote').classList.toggle('hidden', !(plainOnly && S.lyricStyle !== 'lines'));
   $('#lyEmpty').classList.toggle('hidden', !none);
   syncLyricMode();
 }
@@ -1216,7 +1225,7 @@ function tickLyrics(ms) {
   if (document.body.classList.contains('ly-lines-mode')) return;
   const line = L[i]; const stage = $('#lyWord');
   if (!line || !line.text) {
-    if (lyricState.wordKey !== `gap${i}`) { lyricState.wordKey = `gap${i}`; outAll(stage); showPrev(stage, ''); dotWord(stage); }
+    if (lyricState.wordKey !== `gap${i}`) { lyricState.wordKey = `gap${i}`; outAll(stage); showPrevWords(stage, i, [], -1); dotWord(stage); }
     return;
   }
   const words = line.text.split(/\s+/).filter(Boolean);
@@ -1228,17 +1237,27 @@ function tickLyrics(ms) {
   lyricState.wordKey = key;
   outAll(stage);
   const el = document.createElement('div'); el.className = 'ly-w main'; el.textContent = words[w]; el.dataset.t = words[w];
+  el.style.translate = `${(((i * 7 + w * 13) % 9) - 4) * 0.9}vw 0`; // drift a little left/right like the reference
   stage.appendChild(el);
-  showPrev(stage, words.slice(Math.max(0, w - 3), w).join(' '));
+  showPrevWords(stage, i, words, w);
+}
+// The last three words float above the big one, smaller and fainter the older they are.
+function showPrevWords(stage, i, words, w) {
+  let box = $('.ly-prevs', stage);
+  if (!box) { box = document.createElement('div'); box.className = 'ly-prevs'; stage.appendChild(box); }
+  const want = new Map();
+  for (let d = 1; d <= 3 && w - d >= 0; d++) want.set(`${i}:${w - d}`, d);
+  $$('.ly-pw', box).forEach((el) => { if (!want.has(el.dataset.k)) { el.classList.add('gone'); setTimeout(() => el.remove(), 500); el.dataset.k = 'x'; } });
+  want.forEach((d, k) => {
+    let el = box.querySelector(`[data-k="${k}"]`);
+    if (!el) { el = document.createElement('span'); el.className = 'ly-pw'; el.dataset.k = k; el.textContent = words[Number(k.split(':')[1])]; box.appendChild(el); }
+    const side = (Number(k.split(':')[1]) % 2 ? 1 : -1);
+    el.style.transform = `translate(${side * (2 + d * 3)}vw, ${-d * 2.6}vw) scale(${1 - d * 0.18})`;
+    el.style.opacity = String(1 - d * 0.26);
+  });
 }
 function outAll(stage) { $$('.ly-w.main', stage).forEach((o) => { o.classList.remove('main'); o.classList.add('out'); setTimeout(() => o.remove(), 700); }); }
 function dotWord(stage) { const el = document.createElement('div'); el.className = 'ly-w main'; el.textContent = '• • •'; el.dataset.t = ''; el.style.opacity = '.4'; stage.appendChild(el); }
-function showPrev(stage, text) {
-  let p = $('.ly-w.prev', stage);
-  if (!p) { p = document.createElement('div'); p.className = 'ly-w prev'; stage.appendChild(p); }
-  p.textContent = text;
-  p.style.transform = `translateY(calc(-1 * clamp(60px, 9vw, 150px)))`;
-}
 function toggleLyrics(force) {
   const open = force ?? !lyricState.open; lyricState.open = open;
   $('#lyrics').classList.toggle('hidden', !open);
@@ -1247,7 +1266,7 @@ function toggleLyrics(force) {
   if (open) { toggleLyrics.from = document.activeElement; requestAnimationFrame(() => $('#lyClose').focus({ preventScroll: true })); }
   else if (toggleLyrics.from?.isConnected) toggleLyrics.from.focus({ preventScroll: true });
   lyricState.lineIdx = -2; lyricState.wordKey = '';
-  if (open) { $('#lyWord').innerHTML = ''; $('#lyFx').innerHTML = ''; lyricState.pageFor = null; renderLyricLines(); }
+  if (open) { $('#lyWord').innerHTML = ''; $('#lyFx').innerHTML = ''; lyricState.fxBuilt = null; renderLyricLines(); }
 }
 
 // ---------------------------------------------------------------- extra lyric styles
@@ -1262,78 +1281,189 @@ function wordInLine(L, i, ms) {
 }
 function tickFx(i, ms) {
   const L = lyricState.lines, { words, w } = wordInLine(L, i, ms);
-  const key = `${S.lyricStyle}:${i}:${w}`;
+  const style = S.lyricStyle, box = $('#lyFx');
+  const built = `${style}|${lyricState.forId}`;
+  if (lyricState.fxBuilt !== built || !box.firstElementChild) {
+    lyricState.fxBuilt = built; lyricState.wordKey = ''; box.innerHTML = '';
+    FX[style]?.build(box, L);
+  }
+  const key = `${style}:${i}:${w}`;
   if (key === lyricState.wordKey) return;
-  const lineChanged = !lyricState.wordKey.startsWith(`${S.lyricStyle}:${i}:`);
+  const lineChanged = !lyricState.wordKey.startsWith(`${style}:${i}:`);
   lyricState.wordKey = key;
-  FX[S.lyricStyle]?.($('#lyFx'), { L, i, w, words, lineChanged });
+  FX[style]?.update(box, { L, i, w, words, lineChanged });
 }
+const later = (fn, ms) => setTimeout(fn, ms);
+const splitWords = (t) => (t || '').split(/\s+/).filter(Boolean);
 const FX = {
-  // Several lines; the line being sung is bold and the current word sits in a colored pill.
-  highlight(box, { L, i, w }) {
-    const rows = [];
-    for (let k = i - 3; k <= i + 3; k++) {
-      if (k < 0 || k >= L.length) { rows.push('<div class="hl-row"></div>'); continue; }
-      const text = L[k].text || '♪';
-      if (k === i) rows.push(`<div class="hl-row cur">${text.split(/\s+/).map((x, n) => `<span class="${n < w ? 'sung' : n === w ? 'hl' : ''}">${esc(x)}</span>`).join(' ')}</div>`);
-      else rows.push(`<div class="hl-row ${k < i ? 'past' : 'next'}" style="--d:${Math.abs(k - i)}">${esc(text)}</div>`);
+  // Karaoke: the song scrolls up line by line; the line being sung is bold and the current
+  // word sits in a colored pill that hops from word to word.
+  highlight: {
+    build(box, L) {
+      box.innerHTML = `<div class="fx-highlight"><div class="hl-scroll">${L.map((l, k) => `<div class="hl-row" data-k="${k}">${
+        splitWords(l.text).map((x, n) => `<span data-n="${n}">${esc(x)}</span>`).join(' ') || '<span class="note">♪</span>'}</div>`).join('')}</div></div>`;
+    },
+    update(box, { i, w }) {
+      const rows = $$('.hl-row', box);
+      rows.forEach((r, k) => {
+        const d = Math.abs(k - i);
+        r.className = `hl-row ${k === i ? 'cur' : k < i ? 'past' : 'next'}`; r.style.setProperty('--d', Math.min(d, 5));
+      });
+      const cur = rows[i];
+      if (cur) $$('span', cur).forEach((sp, n) => { sp.classList.toggle('sung', n < w); sp.classList.toggle('hl', n === w); });
+      const ref = cur || rows[0];
+      if (ref) $('.hl-scroll', box).style.transform = `translateY(${-(ref.offsetTop + ref.offsetHeight / 2)}px)`;
     }
-    box.innerHTML = `<div class="fx-highlight">${rows.join('')}</div>`;
   },
-  // Two or three chunky words at a time, the newest one popping in.
-  pop(box, { words, w }) {
-    const shown = w < 0 ? [] : words.slice(Math.max(0, w - 2), w + 1);
-    box.innerHTML = `<div class="fx-pop">${shown.length ? shown.map((x, n) => `<span class="${n === shown.length - 1 ? 'new' : ''}">${esc(x)}</span>`).join(' ') : '<span class="dots">• • •</span>'}</div>`;
-  },
-  // The whole song as a book page; the line being sung is bold, the current word highlighted.
-  page(box, { L, i, w }) {
-    if (lyricState.pageFor !== lyricState.forId || !box.querySelector('.fx-page')) {
-      lyricState.pageFor = lyricState.forId;
-      box.innerHTML = `<div class="fx-page"><div class="page-text">${L.map((l, k) => (l.text || '').split(/\s+/).filter(Boolean).map((x, n) => `<span data-l="${k}" data-w="${n}">${esc(x)}</span>`).join(' ')).join(' <span class="pg-sep">·</span> ')}</div></div>`;
+  // Big chunky words in groups of three; each new word bounces in with a burst of sparkles.
+  pop: {
+    build(box) {
+      box.innerHTML = `<div class="fx-pop-stage"><i class="pop-blob a"></i><i class="pop-blob b"></i><i class="pop-blob c"></i><div class="pop-chunks"></div></div>`;
+    },
+    update(box, { i, w, words }) {
+      const host = $('.pop-chunks', box);
+      if (w < 0) { $$('.pop-chunk', host).forEach(leave); if (!$('.pop-wait', host)) host.insertAdjacentHTML('beforeend', '<div class="pop-chunk pop-wait"><span class="on">• • •</span></div>'); return; }
+      const cs = Math.floor(w / 3) * 3, key = `${i}:${cs}`;
+      let chunk = host.querySelector(`.pop-chunk[data-k="${key}"]`);
+      if (!chunk) {
+        $$('.pop-chunk', host).forEach(leave);
+        chunk = document.createElement('div'); chunk.className = 'pop-chunk'; chunk.dataset.k = key;
+        chunk.style.setProperty('--tilt', `${((i + cs) % 3 - 1) * 4}deg`);
+        const part = words.slice(cs, cs + 3), endOfLine = cs + 3 >= words.length;
+        chunk.innerHTML = part.map((x, n) => `<span class="pw s${(n + i) % 3}" data-n="${cs + n}">${esc(x)}</span>`).join(' ') + (endOfLine && (i % 2) ? ' <span class="pw emoji" data-n="end">✨</span>' : '');
+        host.appendChild(chunk);
+      }
+      $$('.pw', chunk).forEach((sp) => {
+        const n = sp.dataset.n === 'end' ? words.length - 1 : Number(sp.dataset.n);
+        if (n <= w && !sp.classList.contains('on')) { sp.classList.add('on'); burst(sp); }
+      });
+      function leave(el) { if (el.classList.contains('leave')) return; el.classList.add('leave'); later(() => el.remove(), 600); }
     }
-    const page = box.querySelector('.fx-page');
-    page.querySelectorAll('.cur-line, .mark').forEach((el) => el.classList.remove('cur-line', 'mark'));
-    page.querySelectorAll(`[data-l="${i}"]`).forEach((el) => el.classList.add('cur-line'));
-    const mark = page.querySelector(`[data-l="${i}"][data-w="${w}"]`) || page.querySelector(`[data-l="${i}"]`);
-    if (mark) { mark.classList.add('mark'); page.scrollTo({ top: Math.max(0, mark.offsetTop - page.clientHeight * 0.4), behavior: 'smooth' }); }
   },
-  // Kinetic type: the current word in capitals in a tilted color box, the last few words beside it.
-  boxed(box, { i, w, words }) {
-    const word = w >= 0 ? words[w] : '';
-    const rot = ((w + i) % 2 ? 1 : -1) * (2 + ((w * 7 + i * 3) % 4));
-    box.innerHTML = `<div class="fx-boxed"><i class="bar b1" style="--r:${(i * 37) % 180}deg"></i><i class="bar b2" style="--r:${(i * 53 + 90) % 180}deg"></i>
-      <div class="bx-prev">${esc(words.slice(Math.max(0, w - 3), Math.max(0, w)).join(' ').toUpperCase())}</div>
-      <div class="bx-word" style="--rot:${rot}deg"><span>${esc(word.toUpperCase() || '• • •')}</span></div></div>`;
-  },
-  // Each line arrives as a chat bubble on a phone; the current one types itself out.
-  messages(box, { L, i, w, words, lineChanged }) {
-    const bubbles = [];
-    for (let k = Math.max(0, i - 7); k <= i; k++) {
-      const text = k === i ? words.slice(0, w + 1).join(' ') : L[k].text;
-      if (!text) continue;
-      bubbles.push(`<div class="bubble ${k % 2 ? 'me' : 'them'}${k === i && lineChanged ? ' new' : ''}">${esc(text)}</div>`);
+  // The whole song as a book page; a highlighter sweeps over each word, the sung text inks in.
+  page: {
+    build(box, L) {
+      box.innerHTML = `<div class="fx-page-wrap"><div class="fx-page"><div class="page-text">${L.map((l, k) => splitWords(l.text).map((x, n) => `<span data-l="${k}" data-w="${n}">${esc(x)}</span>`).join(' ')).filter(Boolean).join(' <span class="pg-sep">·</span> ')}</div></div></div>`;
+    },
+    update(box, { i, w }) {
+      const page = $('.fx-page', box);
+      $$('.cur-line, .mark', page).forEach((el) => el.classList.remove('cur-line', 'mark'));
+      $$('[data-l]', page).forEach((el) => el.classList.toggle('read', Number(el.dataset.l) < i || (Number(el.dataset.l) === i && Number(el.dataset.w) < w)));
+      $$(`[data-l="${i}"]`, page).forEach((el) => el.classList.add('cur-line'));
+      const mark = page.querySelector(`[data-l="${i}"][data-w="${w}"]`);
+      if (mark) { mark.classList.add('mark'); page.scrollTo({ top: Math.max(0, mark.offsetTop - page.clientHeight * 0.38), behavior: 'smooth' }); }
     }
-    const typing = i + 1 < L.length ? L[i + 1].text : '';
-    box.innerHTML = `<div class="fx-phone"><div class="ph-notch"></div><div class="ph-chat">${bubbles.join('') || '<div class="ph-empty">• • •</div>'}</div>
-      <div class="ph-input"><span>${esc(typing || ' ')}</span><i></i></div></div>`;
+  },
+  // Kinetic type: each line gets its own color and a shape wipes across; letters drop in one by
+  // one while a box sweeps in behind them; earlier words slide away; rain and sparkles move behind.
+  boxed: {
+    build(box) {
+      box.innerHTML = `<div class="fx-boxed"><div class="bx-wipe"></div>
+        <div class="bx-rain">${Array.from({ length: 14 }, (_, n) => `<i style="--x:${(n * 37) % 100}%;--d:${(n % 5) * 0.37}s;--h:${30 + (n * 13) % 50}px"></i>`).join('')}</div>
+        <i class="bx-bar b1"></i><i class="bx-bar b2"></i>
+        <span class="bx-star s1">✦</span><span class="bx-star s2">✧</span><span class="bx-star s3">✦</span>
+        <div class="bx-trail"></div><div class="bx-stage"></div></div>`;
+    },
+    update(box, { i, w, words, lineChanged }) {
+      const root = $('.fx-boxed', box), stage = $('.bx-stage', box);
+      if (lineChanged) {
+        root.dataset.v = String(i % 4);
+        root.style.setProperty('--bxbg', ['color-mix(in srgb, var(--c1) 14%, #f3f5fb)', 'color-mix(in srgb, var(--c1) 38%, #e6eaf5)', '#fbfbfe', 'color-mix(in srgb, var(--c1) 55%, #22305e)'][i % 4]);
+        root.classList.toggle('dark', i % 4 === 3);
+        const wipe = $('.bx-wipe', box); wipe.className = `bx-wipe v${i % 3}`; void wipe.offsetWidth; wipe.classList.add('go');
+        $('.bx-trail', box).innerHTML = '';
+        root.style.setProperty('--r1', `${(i * 37) % 180}deg`); root.style.setProperty('--r2', `${(i * 53 + 90) % 180}deg`);
+      }
+      $$('.bx-word', stage).forEach((o) => { o.classList.add('leave'); later(() => o.remove(), 600); });
+      const word = w >= 0 ? words[w] : '• • •';
+      const el = document.createElement('div');
+      const variant = (i + Math.max(w, 0)) % 3; // box / tilted box / outlined, spaced letters
+      el.className = `bx-word v${variant}`;
+      el.style.setProperty('--rot', `${variant === 1 ? (w % 2 ? 6 : -6) : ((w % 2) ? 1.5 : -1.5)}deg`);
+      el.innerHTML = `<span class="bx-box"></span><span class="bx-letters">${[...word.toUpperCase()].map((ch, n) => `<b style="--n:${n}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('')}</span>`;
+      stage.appendChild(el);
+      // the line's earlier words sit in a trail above (rebuilt each time so a seek can't scramble it)
+      const trail = $('.bx-trail', box), want = words.slice(Math.max(0, w - 4), Math.max(w, 0));
+      const have = $$('span', trail).map((x) => x.textContent);
+      if (have.join('|') !== want.map((x) => x.toUpperCase()).join('|')) {
+        trail.innerHTML = want.map((x, n) => `<span${have.includes(x.toUpperCase()) ? ' style="animation:none"' : ''}>${esc(x.toUpperCase())}</span>`).join('');
+      }
+    }
+  },
+  // A phone flies in and sways; the lyrics arrive as chat bubbles two words at a time.
+  messages: {
+    build(box) {
+      box.innerHTML = `<div class="fx-msg"><div class="fx-phone"><div class="ph-notch"></div><div class="ph-chat"></div>
+        <div class="ph-input"><span></span><i></i></div></div></div>`;
+    },
+    update(box, { L, i, w, words }) {
+      const chat = $('.ph-chat', box), phone = $('.fx-phone', box);
+      // after a seek (going back, or jumping ahead) start a fresh conversation
+      if (box._lastI != null && (i < box._lastI || i > box._lastI + 1)) chat.innerHTML = '';
+      box._lastI = i;
+      $$('.bubble[data-k]', chat).forEach((x) => { const [li, c] = x.dataset.k.split(':').map(Number); if (li === i && c > w) x.remove(); });
+      const typing = $('.bubble.typing', chat);
+      if (w < 0) { if (!typing) chat.insertAdjacentHTML('beforeend', '<div class="bubble typing them"><i></i><i></i><i></i></div>'); }
+      else {
+        typing?.remove();
+        const cs = Math.floor(w / 2) * 2, key = `${i}:${cs}`;
+        let b = chat.querySelector(`.bubble[data-k="${key}"]`);
+        if (!b) {
+          b = document.createElement('div'); b.className = `bubble ${i % 2 ? 'me' : 'them'} new`; b.dataset.k = key; chat.appendChild(b);
+          phone.classList.remove('bump'); void phone.offsetWidth; phone.classList.add('bump');
+          const all = $$('.bubble', chat); if (all.length > 14) all.slice(0, all.length - 14).forEach((x) => x.remove());
+        }
+        b.textContent = words.slice(cs, w + 1).join(' ').toUpperCase();
+      }
+      $('.ph-input span', box).textContent = (L[i + 1]?.text || '').toUpperCase();
+    }
   }
 };
+// Little sparkle burst around a word (Pop style).
+function burst(el) {
+  const b = document.createElement('i'); b.className = 'burst';
+  b.innerHTML = Array.from({ length: 8 }, (_, n) => `<i style="--a:${n * 45 + 20}deg"></i>`).join('');
+  el.appendChild(b); later(() => b.remove(), 800);
+}
 
 let ambKey = null;
+// The lyric beside the cover follows the chosen style (a compact version of it).
 function tickAmbient(ms) {
   const L = lyricState.lines, el = $('#ambientLyric');
   let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms) i = k; else break; }
-  const text = i >= 0 ? L[i].text : '';
-  const key = `${lyricState.forId}:${i}`;
-  if (key === ambKey) return; ambKey = key;
+  const style = S.lyricStyle, perWord = !['word', 'lines'].includes(style);
+  const { words, w } = wordInLine(L, i, ms);
+  const prefix = `${lyricState.forId}|${style}|${i}|`;
+  const key = prefix + (perWord ? w : '');
+  if (key === ambKey) return;
+  const lineChanged = !ambKey?.startsWith(prefix);
+  ambKey = key; el.dataset.style = style;
+  if (!lineChanged) return renderAmb(el, style, words, w, false);
   el.classList.add('leave');
   setTimeout(() => {
-    if (ambKey !== key) return;
+    if (!ambKey.startsWith(prefix)) return;
     el.classList.remove('leave');
-    // Whole line, never cut off: long lines get smaller text so they still fit beside the cover.
-    el.classList.toggle('long', text.length > 34); el.classList.toggle('xlong', text.length > 64);
-    el.innerHTML = text.split(/\s+/).filter(Boolean).map((w, n) => `<span style="animation-delay:${Math.min(n, 14) * 45}ms">${esc(w)}</span>`).join('');
+    renderAmb(el, style, words, wordInLine(L, i, progressNow() + LYRIC_LEAD_MS).w, true);
   }, 300);
+}
+function renderAmb(el, style, words, w, fresh) {
+  const text = words.join(' ');
+  el.classList.toggle('long', text.length > 34); el.classList.toggle('xlong', text.length > 64);
+  el.classList.toggle('fresh', fresh);
+  const delay = (n) => `style="animation-delay:${Math.min(n, 14) * 45}ms"`;
+  if (style === 'pop') {
+    const cs = Math.floor(Math.max(w, 0) / 3) * 3;
+    const prevNew = el.querySelector('.new')?.dataset.n;
+    el.innerHTML = words.slice(cs, w + 1).map((x, n) => `<span data-n="${cs + n}" class="${cs + n === w && String(w) !== prevNew ? 'new' : ''}">${esc(x)}</span>`).join(' ');
+  } else if (style === 'boxed') {
+    el.innerHTML = `<small>${esc(words.slice(Math.max(0, w - 3), Math.max(w, 0)).join(' ').toUpperCase())}</small><b class="amb-box" style="--rot:${w % 2 ? 3 : -3}deg">${esc((words[w] || '').toUpperCase())}</b>`;
+  } else if (style === 'messages') {
+    el.innerHTML = words.length ? `<span class="amb-bubble">${esc(words.slice(0, w + 1).join(' '))}</span>` : '';
+  } else if (style === 'highlight' || style === 'page') {
+    el.innerHTML = words.map((x, n) => `<span ${fresh ? delay(n) : ''} class="${n < w ? 'sung' : n === w ? 'hl' : 'todo'}">${esc(x)}</span>`).join(' ');
+  } else {
+    el.innerHTML = words.map((x, n) => `<span ${delay(n)}>${esc(x)}</span>`).join('');
+  }
 }
 
 // ---------------------------------------------------------------- artist page
@@ -1490,6 +1620,8 @@ function toggleSettings(force) {
 }
 
 function bindUI() {
+  // Drifting dust/streak particles behind the lyrics.
+  $('.ly-dust').innerHTML = Array.from({ length: 36 }, (_, n) => `<i style="--x:${(n * 61) % 100}%;--y:${(n * 37) % 100}%;--d:${(n % 9) * 0.7}s;--t:${5 + (n % 6)}s;--l:${10 + (n * 7) % 26}px"></i>`).join('');
   $('#winMin').onclick = () => window.halo.minimize();
   $('#winMax').onclick = () => window.halo.maximize();
   $('#winClose').onclick = () => window.halo.close();
