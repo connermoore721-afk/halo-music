@@ -354,6 +354,8 @@ function onPlayback() {
   $('#tDur').textContent = fmt(item?.duration_ms || 0);
   syncVideo();
 
+  watchForSongEnd(p, item);
+
   // "Start songs at 0:15"
   if (S.skipIntro && item && p.is_playing && !st.introApplied.has(id) && item.duration_ms > 60000) {
     st.introApplied.add(id);
@@ -627,6 +629,37 @@ function showBanner(text, action) {
   $('#bannerX').onclick = () => { $('#banner').classList.add('hidden'); S.bannerDismissed = text; saveSettings(); };
 }
 
+// ---------------------------------------------------------------- keep playing when a song ends
+// Spotify continues on its own inside a playlist or album. When a song was started on its own
+// (or a list ran out), it just stops. Detect that and keep the music going.
+const endWatch = { id: null, nearEnd: false, handled: null };
+function watchForSongEnd(p, item) {
+  if (!item?.duration_ms) return;
+  const id = item.id || item.uri;
+  if (endWatch.id !== id) { endWatch.id = id; endWatch.nearEnd = false; }
+  const pos = progressNow();
+  if (p.is_playing && pos >= item.duration_ms - 3000) endWatch.nearEnd = true;
+  if (p.is_playing && pos < item.duration_ms - 5000) endWatch.nearEnd = false;
+  const at = p.progress_ms || 0;
+  const stoppedAtEnd = !p.is_playing && endWatch.nearEnd && (at === 0 || at >= item.duration_ms - 1500 || p.idle);
+  const pausedByYou = Date.now() - (st.userPausedAt || 0) < 5000;
+  if (stoppedAtEnd && !pausedByYou && endWatch.handled !== id && p.repeat_state !== 'track') {
+    endWatch.handled = id; endWatch.nearEnd = false;
+    autoNext(item);
+  }
+}
+async function autoNext(item) {
+  if (st.queue.length) {
+    const q = st.queue.filter((t) => t.uri && !t.uri.startsWith('spotify:local'));
+    showNow(q[0], q.slice(1));
+    return playUris(q.map((t) => t.uri));
+  }
+  const artist = item.artists?.[0];
+  const artistUri = artist?.uri || (artist?.id && `spotify:artist:${artist.id}`);
+  if (artistUri) { toast(`Up next: more from ${artist.name}`); return playContext(artistUri); }
+  if (item.album?.uri) return playContext(item.album.uri);
+}
+
 // ---------------------------------------------------------------- left list
 let llTab = 'queue';
 function trackRow(t, { current = false, onClick, delay = 0 } = {}) {
@@ -678,6 +711,7 @@ async function togglePlay() {
     return refreshSoon(800);
   }
   const playing = p.is_playing;
+  if (playing) st.userPausedAt = Date.now(); // so a pause near the end isn't mistaken for the song finishing
   p.progress_ms = progressNow(); st.fetchedAt = Date.now(); p.is_playing = !playing; onPlayback();
   if (builtinActive()) { await builtin.player.togglePlay(); return; }
   try {
@@ -1140,12 +1174,19 @@ function bindUI() {
   document.addEventListener('pointerdown', (e) => {
     if (!e.target.closest('#search, #deviceMenu, #btnSearch, #btnSearchTop, #btnDevices, #stDevBtn')) closePops();
   });
+  // Only a real scroll wheel moves the covers: one notch = one cover. Sideways scrolling and the
+  // small, smooth deltas that touchpads or mouse software send while the pointer moves are ignored.
+  let wheelAcc = 0, wheelAt = 0;
   $('#flowWrap').addEventListener('wheel', (e) => {
-    if (!st.playback?.item) return;
-    e.preventDefault(); const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    if (Math.abs(d) < 4) return;
-    const now = Date.now(); if (now - (bindUI.lw || 0) < 140) return; bindUI.lw = now;
-    browseBy(Math.sign(d));
+    if (!(st.playback?.item || st.lastItem)) return;
+    e.preventDefault();
+    if (e.ctrlKey || e.deltaX !== 0) return;
+    const notch = e.deltaMode === 1 ? Math.abs(e.deltaY) >= 1 : Math.abs(e.deltaY) >= 50; // lines / pixels
+    if (!notch) { wheelAcc = 0; return; }
+    const now = Date.now();
+    if (now - wheelAt > 400) wheelAcc = 0;
+    wheelAt = now; wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    while (Math.abs(wheelAcc) >= 90) { const d = Math.sign(wheelAcc); wheelAcc -= d * 100; browseBy(d); }
   }, { passive: false });
 
   document.addEventListener('keydown', (e) => {
