@@ -20,7 +20,7 @@
   </div>
 
   <!-- Glowing border in the artwork's colors -->
-  <div id="edgeGlow" aria-hidden="true"></div>
+  <div id="edgeGlow" aria-hidden="true"><canvas id="edgeCanvas"></canvas></div>
 
   <!-- Title bar -->
   <header id="titlebar">
@@ -172,6 +172,7 @@
             <input type="range" class="range" min="45" max="120" step="5" data-set="coverSize" aria-label="Cover size"></div>
           <label class="st-row"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>Track list<input type="checkbox" class="toggle" data-set="showList"></label>
           <label class="st-row"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" stroke-dasharray="2 2"/></svg></span>Glowing border<input type="checkbox" class="toggle" data-set="edgeGlow"></label>
+          <label class="st-row"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><circle cx="8" cy="12" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2"/></svg></span>Border uses music video colors<input type="checkbox" class="toggle" data-set="edgeVideoColors"></label>
           <label class="st-row"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg></span>Artwork wallpaper<input type="checkbox" class="toggle" data-set="artWallpaper"></label>
           <label class="st-row"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor"/></svg></span>Music video background<input type="checkbox" class="toggle" data-set="musicVideo"></label>
           <div class="st-row col"><div class="st-row-top"><span class="st-ico"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="2 3"/></svg></span>Video brightness<span class="st-val"></span></div>

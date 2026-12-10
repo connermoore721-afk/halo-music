@@ -44,7 +44,13 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 
 **Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics run 1 second ahead so you can sing along.
 
-**Glowing border**: the window edge glows in the artwork's colours while music plays (Settings → Display → Glowing border).
+**Glowing border**: a thick wave of light rolls around the window edge while music plays, in the music video's colours (or the artwork's). Turn it off, or stop it following the video, in Settings → Display.
+
+**Now-playing view**: 3 seconds after you stop scrolling while a song plays, only the playing cover stays, on the left, and the lyrics fill the right side. Scroll to bring the whole cover flow back.
+
+**Lyric styles**: Word (the default) keeps the music video behind everything. The other styles (Highlight, Pop, Page, Boxed, Messages) turn the video off and fill the right side with their own animated scene.
+
+**Play in Halo**: Spotify only streams into apps with a production Widevine signature. Without it, Halo shows a message instead of opening the Spotify app. To play through the Spotify app, turn Play in Halo off.
 
 ## Building from source
 

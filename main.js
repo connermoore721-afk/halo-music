@@ -227,6 +227,19 @@ ipcMain.handle('video:search', async (_e, { title, artist }) => {
 });
 
 // ---------- Fallback: start the Spotify app hidden in the background ----------
+// Still frames from a music video (start, 25%, 50%, 75%), as data URLs so the window can read
+// their colors for the glowing border.
+ipcMain.handle('video:frames', async (_e, id) => {
+  if (!/^[\w-]{6,20}$/.test(id || '')) return [];
+  const one = async (n) => {
+    try {
+      const r = await fetch(`https://i.ytimg.com/vi/${id}/${n}.jpg`);
+      if (!r.ok) return null;
+      return `data:image/jpeg;base64,${Buffer.from(await r.arrayBuffer()).toString('base64')}`;
+    } catch { return null; }
+  };
+  return Promise.all(['mqdefault', '1', '2', '3'].map(one));
+});
 ipcMain.handle('spotify:launch', async () => {
   const candidates = [
     process.env.APPDATA && path.join(process.env.APPDATA, 'Spotify', 'Spotify.exe'),

@@ -25,11 +25,14 @@ function activatable(el, fn, label) {
 const artists = (t) => (t?.artists || []).map((a) => a.name).join(', ') || t?.show?.name || '';
 
 // ---------------------------------------------------------------- settings
+// Bumped whenever the app's Widevine signing changes, so a PC that was refused before tries again.
+const SIGN_REV = 1;
+const PLAY_IN_HALO_BLOCKED = 'Spotify refused to stream inside Halo on this PC. Turn off Play in Halo in Settings to use the Spotify app, or pick another device with the Spotify button.';
 const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent', edgeGlow: true
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent', edgeGlow: true, edgeVideoColors: true
 };
 let S = { ...DEFAULTS };
 
@@ -44,7 +47,7 @@ function applySettings() {
   b.classList.toggle('art-wallpaper', S.artWallpaper);
   b.classList.toggle('ly-sans', S.lyricFont === 'sans');
   b.classList.toggle('no-ambient', !S.ambientLyrics);
-  b.classList.toggle('no-edge', !S.edgeGlow);
+  b.classList.toggle('no-edge', !S.edgeGlow); edgeWave.start();
   syncLyricMode();
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
@@ -62,7 +65,7 @@ function applySettings() {
     b2.classList.toggle('on', on); b2.setAttribute('aria-pressed', String(on));
   }));
   // Options that only matter while another one is on are shown as unavailable (not hidden).
-  const dep = { clock24: S.showClock, coverSize: S.showFlow, videoBright: S.musicVideo, blur: S.artWallpaper };
+  const dep = { edgeVideoColors: S.edgeGlow && S.musicVideo, clock24: S.showClock, coverSize: S.showFlow, videoBright: S.musicVideo, blur: S.artWallpaper };
   Object.entries(dep).forEach(([k, on]) => {
     const el = $(`[data-set="${k}"]`); if (!el) return;
     el.disabled = !on; el.closest('.st-row')?.classList.toggle('off', !on);
@@ -114,7 +117,9 @@ function bindSettings() {
   });
   $$('[data-seg]').forEach((seg) => seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
+    const was = S[seg.dataset.seg];
     S[seg.dataset.seg] = b.dataset.v; applySettings(); saveSettings();
+    if (seg.dataset.seg === 'lyricStyle' && was !== b.dataset.v) { if (videoAllowed()) { if (!vid.forId) loadVideo(st.playback?.item); } else stopVideo(); nowPlayingLayout(); }
     if (seg.dataset.seg === 'lyricStyle') { lyricState.lineIdx = -2; lyricState.wordKey = ''; lyricState.fxBuilt = null; $('#lyFx').innerHTML = ''; renderLyricLines(); }
   }));
   // Color wheels
@@ -267,7 +272,11 @@ function markDead(id) {
   if (id === builtin.deviceId && builtin.player) disableBuiltin('Spotify can’t reach the player inside Halo on this PC');
 }
 
-async function ensureDevice({ play = false, exclude } = {}) {
+async function ensureDevice({ play = false, exclude, launch } = {}) {
+  // Start the Spotify app only for something you just did (not for automatic steps like
+  // "song ended, play the next one"), and never while you've asked for Play in Halo.
+  const userAsked = Date.now() - (st.userActAt || 0) < 5000;
+  const mayLaunch = (launch ?? userAsked) && !S.builtinPlayer;
   let devices = await listDevices();
   const usable = () => devices.filter((d) => usableDevice(d, exclude));
   const active = usable().find((d) => d.is_active);
@@ -280,6 +289,11 @@ async function ensureDevice({ play = false, exclude } = {}) {
   };
   for (const id of order(usable())) {
     if (await transferTo(id, play)) { rememberDevice(id); await waitForDevice(id); return id; }
+  }
+  const fail = () => { const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; return e; };
+  if (!mayLaunch) {
+    if (S.builtinPlayer && userAsked) toast(S.builtinUnsupported ? PLAY_IN_HALO_BLOCKED : builtin.status === 'failed' ? `Play in Halo isn\u2019t working (${builtin.error}). Turn it off in Settings to use the Spotify app.` : 'Play in Halo is still starting. Try again in a moment.');
+    throw fail();
   }
   // Nothing reachable: start (or wake) the Spotify app hidden in the background and wait for it.
   toast('Starting Spotify in the background…');
@@ -297,7 +311,7 @@ async function ensureDevice({ play = false, exclude } = {}) {
   }
   toast('Couldn’t reach Spotify on any device. Open the Spotify app on this PC (or your phone), play anything once, then try again.');
   openDeviceMenu();
-  const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; throw e;
+  throw fail();
 }
 // Wait (up to ~2.5s) until Spotify reports the device as the active one, instead of a fixed pause.
 async function waitForDevice(id) {
@@ -391,6 +405,9 @@ async function poll() {
       const last = st.playback?.item || st.lastItem;
       p = last ? { ...(st.playback || {}), ...(p || {}), item: last, is_playing: false, progress_ms: st.playback?.progress_ms ?? 0, idle: true } : p;
     }
+    // The device that was playing vanished (e.g. you closed the Spotify app): say so once, calmly.
+    if (p?.idle && !st.playback?.idle && st.playback?.is_playing && !st.lastWasBuiltin && Date.now() - (st.userActAt || 0) > 3000) toast('Spotify stopped (the app was closed). Press play to carry on.');
+    if (p && !p.idle) st.lastWasBuiltin = !!(builtin.deviceId && p.device?.id === builtin.deviceId);
     st.playback = p; st.fetchedAt = Date.now();
     if (p?.item) st.lastItem = p.item;
     if (p?.device?.id && !p.idle) rememberDevice(p.device.id);
@@ -448,6 +465,7 @@ function onPlayback() {
   syncVideo();
 
   watchForSongEnd(p, item);
+  if (!!p?.is_playing !== st.wasPlaying) { st.wasPlaying = !!p?.is_playing; if (st.wasPlaying) scheduleFocus(); else { clearTimeout(focusTimer); document.body.classList.remove('np-focus'); } }
 
   // "Start songs at 0:15"
   if (S.skipIntro && item && p.is_playing && !st.introApplied.has(id) && item.duration_ms > 60000) {
@@ -463,6 +481,7 @@ async function onTrackChange(item) {
   $('#pbArtist').textContent = item ? artists(item) : 'Play something in Spotify';
   const pa = $('#pbArt'); pa.style.backgroundImage = art ? `url("${art}")` : ''; pa.classList.toggle('has', !!art);
   // The glowing border flares up when the song changes
+  if (item) edgeWave.kick();
   if (item) { document.body.classList.remove('edge-kick'); void document.body.offsetWidth; document.body.classList.add('edge-kick'); clearTimeout(onTrackChange.kick); onTrackChange.kick = setTimeout(() => document.body.classList.remove('edge-kick'), 1200); }
   // Backdrop crossfade
   setBackdrop(art);
@@ -708,7 +727,53 @@ function focusCard(offset) {
     if (items[idx] && st.browse !== 0) playFlowItem(items, idx);
   }, DWELL_MS);
 }
-function browseBy(d) { focusCard(st.browse + d); }
+function browseBy(d) { wakeFlow(); focusCard(st.browse + d); }
+
+// ---------------------------------------------------------------- now-playing layout
+// While a song plays, 3 seconds after you stop scrolling the cover flow tidies up: only the
+// playing cover stays, moved to the left, and the lyrics (or the chosen lyric style) take the
+// right side. Scrolling (or the arrow keys) brings the whole cover flow back.
+const FOCUS_DELAY = 3000;
+let focusTimer;
+function wakeFlow() {
+  document.body.classList.remove('np-focus');
+  scheduleFocus();
+}
+function scheduleFocus() {
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(enterFocus, FOCUS_DELAY);
+}
+function enterFocus() {
+  const playing = !!st.playback?.is_playing && !!st.playback?.item;
+  if (!playing || !S.showFlow || st.browse !== 0 || lyricState.open) { document.body.classList.remove('np-focus'); return; }
+  nowPlayingLayout();
+  document.body.classList.add('np-focus');
+  requestAnimationFrame(() => requestAnimationFrame(fitScene));
+  setTimeout(fitScene, 900); // again once the panel has finished sliding in
+}
+// Where the playing cover goes, and where the right-side lyrics area starts.
+function nowPlayingLayout() {
+  const wrap = $('#flowWrap'); if (!wrap) return;
+  const r = wrap.getBoundingClientRect(), size = coverPx();
+  const list = $('#leftList'), lr = list && getComputedStyle(list).display !== 'none' && !document.body.classList.contains('no-list') ? list.getBoundingClientRect().right : 0;
+  const center = Math.max(lr + size / 2 + 36, r.width * 0.3);
+  const root = document.body.style;
+  root.setProperty('--np-shift', `${Math.round(center - r.width / 2)}px`);
+  root.setProperty('--np-left', `${Math.round(r.left + center + size / 2 + 40)}px`);
+  root.setProperty('--np-top', `${Math.round(r.top)}px`);
+  const pl = $('#player')?.getBoundingClientRect();
+  root.setProperty('--np-bottom', `${Math.round(pl ? innerHeight - pl.top + 14 : 120)}px`);
+  fitScene();
+}
+// Scale the lyric scene to fill the right side.
+function fitScene() {
+  const el = $('#ambientLyric'), fit = el?.querySelector('.sc-fit'); if (!fit) return;
+  if (!document.body.classList.contains('np-focus')) { fit.style.transform = ''; return; }
+  const box = el.getBoundingClientRect(), w = fit.offsetWidth, h = fit.offsetHeight;
+  if (!w || !h) return;
+  const k = Math.min((box.width * 0.86) / w, (box.height * 0.86) / h, 2.4);
+  fit.style.transform = `scale(${k.toFixed(3)})`;
+}
 
 function onCardClick(it, offset) {
   if (offset !== st.browse) return focusCard(offset);   // bring it to the middle (plays after 2s)
@@ -742,7 +807,7 @@ const builtin = { player: null, deviceId: null, ready: false, active: false, sta
 function setBuiltinStatus(status, error = '') {
   builtin.status = status; builtin.error = error;
   const el = $('#builtinStatus'); if (!el) return;
-  el.textContent = S.builtinUnsupported ? 'Not supported on this PC. Using the Spotify app in the background.'
+  el.textContent = S.builtinUnsupported ? 'Spotify refused to stream inside Halo. Turn this off to play through the Spotify app instead.'
     : !S.builtinPlayer ? 'Off: uses the Spotify app'
     : status === 'ready' ? (builtin.active ? 'Playing here' : 'Ready, no Spotify app needed')
     : status === 'starting' ? 'Starting…'
@@ -800,10 +865,12 @@ async function onBuiltinPlaybackError(message) {
   if (builtin.givingUp) return;
   if (builtin.everPlayed && builtin.errors.length < 2) return toast(`Couldn\u2019t play this song (${message || 'playback error'}). Skipping it.`);
   disableBuiltin('Spotify won\u2019t stream inside Halo on this PC');
+  // Carry on only if another Spotify device is already open (your phone, or the app if you opened
+  // it yourself). Halo doesn't start the Spotify app on its own while Play in Halo is switched on.
   const req = st.lastPlayRequest && Date.now() - st.lastPlayRequest.at < 120000 ? st.lastPlayRequest.body : null;
   const body = req || (st.playback?.item?.uri ? { uris: [st.playback.item.uri] } : null);
   try {
-    const id = await ensureDevice();
+    const id = await ensureDevice({ launch: false });
     if (body) await api('/me/player/play', { method: 'PUT', body, query: { device_id: id } });
   } catch (e) { if (!e.handled) toast(friendly(e)); }
   refreshSoon();
@@ -817,9 +884,9 @@ function disableBuiltin(why) {
   try { player?.disconnect(); } catch {}
   if (builtin.deviceId) deadDevices.set(builtin.deviceId, Date.now());
   builtin.player = null; builtin.ready = false; builtin.active = false;
-  S.builtinPlayer = false; S.builtinUnsupported = true; saveSettings(); applySettings();
+  S.builtinUnsupported = true; S.builtinUnsupportedRev = SIGN_REV; saveSettings(); applySettings();
   setBuiltinStatus('failed', why);
-  toast(`${why}. Using the Spotify app in the background instead.`);
+  toast(PLAY_IN_HALO_BLOCKED, 9000);
 }
 
 // The SDK reports changes instantly, so the screen updates without waiting for the next poll.
@@ -871,7 +938,9 @@ function watchForSongEnd(p, item) {
   if (p.is_playing && pos >= item.duration_ms - 3000) endWatch.nearEnd = true;
   if (p.is_playing && pos < item.duration_ms - 5000) endWatch.nearEnd = false;
   const at = p.progress_ms || 0;
-  const stoppedAtEnd = !p.is_playing && endWatch.nearEnd && (at === 0 || at >= item.duration_ms - 1500 || p.idle);
+  // "Idle" (no device at all) usually means the Spotify app was closed, not that the song ended,
+  // so it only counts for Halo's own player.
+  const stoppedAtEnd = !p.is_playing && endWatch.nearEnd && (at === 0 || at >= item.duration_ms - 1500 || (p.idle && st.lastWasBuiltin));
   const pausedByYou = Date.now() - (st.userPausedAt || 0) < 5000;
   if (stoppedAtEnd && !pausedByYou && endWatch.handled !== id && p.repeat_state !== 'track') {
     endWatch.handled = id; endWatch.nearEnd = false;
@@ -1428,42 +1497,108 @@ function burst(el) {
 
 let ambKey = null;
 // The lyric beside the cover follows the chosen style (a compact version of it).
+const AMB_SCENES = ['highlight', 'pop', 'page', 'boxed', 'messages'];
 function tickAmbient(ms) {
   const L = lyricState.lines, el = $('#ambientLyric');
   let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms) i = k; else break; }
-  const style = S.lyricStyle, perWord = !['word', 'lines'].includes(style);
+  const style = S.lyricStyle, scene = AMB_SCENES.includes(style);
   const { words, w } = wordInLine(L, i, ms);
   const prefix = `${lyricState.forId}|${style}|${i}|`;
-  const key = prefix + (perWord ? w : '');
+  const key = prefix + (scene ? w : '');
   if (key === ambKey) return;
   const lineChanged = !ambKey?.startsWith(prefix);
   ambKey = key; el.dataset.style = style;
-  if (!lineChanged) return renderAmb(el, style, words, w, false);
+  // The styles with a little scene (phone, page, card...) keep it on screen and update inside it.
+  if (scene) { el.classList.remove('leave'); return renderScene(el, style, { L, i, w, words, lineChanged }); }
+  if (el.dataset.scene) { delete el.dataset.scene; el.innerHTML = ''; }
+  if (!lineChanged) return renderAmb(el, words, false);
   el.classList.add('leave');
   setTimeout(() => {
     if (!ambKey.startsWith(prefix)) return;
     el.classList.remove('leave');
-    renderAmb(el, style, words, wordInLine(L, i, progressNow() + LYRIC_LEAD_MS).w, true);
+    renderAmb(el, words, true);
   }, 300);
 }
-function renderAmb(el, style, words, w, fresh) {
+function renderAmb(el, words, fresh) {
   const text = words.join(' ');
   el.classList.toggle('long', text.length > 34); el.classList.toggle('xlong', text.length > 64);
   el.classList.toggle('fresh', fresh);
-  const delay = (n) => `style="animation-delay:${Math.min(n, 14) * 45}ms"`;
-  if (style === 'pop') {
-    const cs = Math.floor(Math.max(w, 0) / 3) * 3;
-    const prevNew = el.querySelector('.new')?.dataset.n;
-    el.innerHTML = words.slice(cs, w + 1).map((x, n) => `<span data-n="${cs + n}" class="${cs + n === w && String(w) !== prevNew ? 'new' : ''}">${esc(x)}</span>`).join(' ');
-  } else if (style === 'boxed') {
-    el.innerHTML = `<small>${esc(words.slice(Math.max(0, w - 3), Math.max(w, 0)).join(' ').toUpperCase())}</small><b class="amb-box" style="--rot:${w % 2 ? 3 : -3}deg">${esc((words[w] || '').toUpperCase())}</b>`;
-  } else if (style === 'messages') {
-    el.innerHTML = words.length ? `<span class="amb-bubble">${esc(words.slice(0, w + 1).join(' '))}</span>` : '';
-  } else if (style === 'highlight' || style === 'page') {
-    el.innerHTML = words.map((x, n) => `<span ${fresh ? delay(n) : ''} class="${n < w ? 'sung' : n === w ? 'hl' : 'todo'}">${esc(x)}</span>`).join(' ');
-  } else {
-    el.innerHTML = words.map((x, n) => `<span ${delay(n)}>${esc(x)}</span>`).join('');
+  el.innerHTML = words.map((x, n) => `<span style="animation-delay:${Math.min(n, 14) * 45}ms">${esc(x)}</span>`).join('');
+}
+// Small versions of the full-screen styles, shown beside the cover.
+const SCENES = {
+  messages: {
+    html: '<div class="amb-scene sc-phone"><div class="sc-notch"></div><div class="sc-chat"></div><div class="sc-input"><span></span><i></i></div></div>',
+    update(root, { L, i, w, words }) {
+      const chat = $('.sc-chat', root);
+      if (root._lastI != null && (i < root._lastI || i > root._lastI + 1)) chat.innerHTML = '';
+      root._lastI = i;
+      const typing = $('.typing', chat);
+      if (w < 0) { if (!typing && i >= -1) chat.insertAdjacentHTML('beforeend', '<div class="sc-b them typing"><i></i><i></i><i></i></div>'); }
+      else {
+        typing?.remove();
+        const cs = Math.floor(w / 2) * 2, k = `${i}:${cs}`;
+        let b = chat.querySelector(`[data-k="${k}"]`);
+        if (!b) {
+          b = document.createElement('div'); b.className = `sc-b ${i % 2 ? 'me' : 'them'} new`; b.dataset.k = k; chat.appendChild(b);
+          root.classList.remove('bump'); void root.offsetWidth; root.classList.add('bump');
+          const all = $$('.sc-b', chat); all.slice(0, Math.max(0, all.length - 7)).forEach((x) => x.remove());
+        }
+        b.textContent = words.slice(cs, w + 1).join(' ');
+      }
+      $('.sc-input span', root).textContent = L[i + 1]?.text || '';
+    }
+  },
+  page: {
+    html: '<div class="amb-scene sc-paper"><div class="sc-text"></div></div>',
+    update(root, { L, i, w, words, lineChanged }) {
+      const line = (k, cls) => (L[k] ? `<p class="${cls}">${esc(L[k].text)}</p>` : '');
+      $('.sc-text', root).innerHTML = line(i - 1, 'read') +
+        `<p class="cur">${words.map((x, n) => `<span class="${n < w ? 'read' : n === w ? 'mark' : ''}">${esc(x)}</span>`).join(' ')}</p>` + line(i + 1, 'next');
+      if (lineChanged) { root.classList.remove('turn'); void root.offsetWidth; root.classList.add('turn'); }
+    }
+  },
+  highlight: {
+    html: '<div class="amb-scene sc-karaoke"></div>',
+    update(root, { L, i, w, words, lineChanged }) {
+      const row = (k, cls) => (L[k] ? `<div class="sc-row ${cls}">${esc(L[k].text)}</div>` : '');
+      root.innerHTML = row(i - 1, 'prev') + `<div class="sc-row cur${lineChanged ? ' in' : ''}">${words.map((x, n) => `<span class="${n < w ? 'sung' : n === w ? 'hl' : ''}">${esc(x)}</span>`).join(' ')}</div>` + row(i + 1, 'next');
+    }
+  },
+  boxed: {
+    html: `<div class="amb-scene sc-card"><div class="sc-rain">${'<i></i>'.repeat(7)}</div><span class="sc-star">✦</span><div class="sc-trail"></div><div class="sc-word"></div></div>`,
+    update(root, { i, w, words, lineChanged }) {
+      if (lineChanged) {
+        root.dataset.v = String(Math.max(i, 0) % 4);
+        root.classList.remove('wipe'); void root.offsetWidth; root.classList.add('wipe');
+      }
+      $('.sc-trail', root).textContent = words.slice(Math.max(0, w - 3), Math.max(w, 0)).join(' ').toUpperCase();
+      const word = w >= 0 ? words[w] : '• • •';
+      $('.sc-word', root).innerHTML = `<b class="v${(Math.max(i, 0) + Math.max(w, 0)) % 3}" style="--rot:${w % 2 ? 4 : -4}deg"><s></s><em>${[...word.toUpperCase()].map((ch, n) => `<u style="--n:${n}">${ch === ' ' ? '&nbsp;' : esc(ch)}</u>`).join('')}</em></b>`;
+    }
+  },
+  pop: {
+    html: '<div class="amb-scene sc-pop"><i class="sc-blob a"></i><i class="sc-blob b"></i><div class="sc-words"></div></div>',
+    update(root, { i, w, words }) {
+      const host = $('.sc-words', root);
+      if (w < 0) { host.innerHTML = '<span class="on">• • •</span>'; host.dataset.k = ''; return; }
+      const cs = Math.floor(w / 3) * 3, k = `${i}:${cs}`;
+      if (host.dataset.k !== k) {
+        host.dataset.k = k;
+        host.style.setProperty('--tilt', `${((i + cs) % 3 - 1) * 5}deg`);
+        host.innerHTML = words.slice(cs, cs + 3).map((x, n) => `<span class="s${(n + i) % 3}" data-n="${cs + n}">${esc(x)}</span>`).join(' ');
+      }
+      $$('span[data-n]', host).forEach((sp) => { if (Number(sp.dataset.n) <= w && !sp.classList.contains('on')) { sp.classList.add('on'); burst(sp); } });
+    }
   }
+};
+function renderScene(el, style, ctx) {
+  if (el.dataset.scene !== style) {
+    el.dataset.scene = style; el.classList.remove('long', 'xlong', 'fresh');
+    el.innerHTML = `<div class="sc-panel sc-panel-${style}"><div class="sc-fit">${SCENES[style].html}</div></div>`;
+    requestAnimationFrame(fitScene);
+  }
+  SCENES[style].update(el.querySelector('.amb-scene'), ctx);
 }
 
 // ---------------------------------------------------------------- artist page
@@ -1523,6 +1658,8 @@ async function openArtist(artist, backQuery) {
 }
 
 // ---------------------------------------------------------------- music video background
+// The video plays only with the default lyric style; the other styles fill the right side instead.
+const videoAllowed = () => S.musicVideo && (S.lyricStyle || 'word') === 'word';
 // Plays the song's YouTube video muted behind the UI and keeps it in step with Spotify.
 const vid = { ids: [], idx: 0, forId: null, playing: false, time: 0, timeAt: 0, timer: null, lastPlay: null };
 const ytFrame = () => $('#ytFrame');
@@ -1537,7 +1674,7 @@ function stopVideo() {
 }
 async function loadVideo(item) {
   stopVideo();
-  if (!S.musicVideo || !item || item.type !== 'track') return;
+  if (!videoAllowed() || !item || item.type !== 'track') return;
   const forId = item.id; vid.forId = forId;
   const ids = await window.halo.searchVideo({ title: item.name.replace(/\s*[([](feat|with|ft)\.?[^)\]]*[)\]]/gi, ''), artist: item.artists?.[0]?.name || '' }).catch(() => []);
   if (vid.forId !== forId || !ids?.length) return;
@@ -1562,6 +1699,96 @@ function tryVideo() {
   vid.timer = setTimeout(() => { if (!vid.playing) nextVideo(); }, 9000);
 }
 function nextVideo() { vid.idx++; tryVideo(); }
+// Colors of the music video, from its still frames: the overall look, then 25%, 50% and 75% in.
+async function loadVideoPalettes(id) {
+  if (!id || vid.palsFor === id) return;
+  vid.palsFor = id; vid.pals = null;
+  const frames = await window.halo.videoFrames?.(id).catch(() => []) || [];
+  const pals = await Promise.all(frames.map((f) => (f ? extractPalette(f) : null)));
+  if (vid.palsFor === id) vid.pals = pals;
+}
+// The palette for the part of the video that's showing right now (null: use the artwork's).
+function videoPalette() {
+  if (!S.edgeVideoColors || !videoAllowed() || !vid.playing || !vid.pals || !document.body.classList.contains('video-on')) return null;
+  const t = vid.time + (st.playback?.is_playing ? (Date.now() - vid.timeAt) / 1000 : 0);
+  const f = vid.duration ? t / vid.duration : 0;
+  const pick = f < 0.375 ? 1 : f < 0.625 ? 2 : 3;
+  return vid.pals[pick] || vid.pals[0] || vid.pals.find(Boolean) || null;
+}
+
+// ---------------------------------------------------------------- glowing wave border
+// A thick band of light around the window whose inner edge rolls like a wave. Colors come from the
+// music video when one is playing (and that option is on), otherwise from the artwork / your colors.
+const edgeWave = (() => {
+  let raf = 0, last = 0, t = 0, kickAt = 0, cur = null;
+  const SCALE = 0.35; // drawn small and stretched: cheap, and the stretch softens it nicely
+  const rgb = (hex) => { const n = parseInt(String(hex).trim().slice(1, 7), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+  const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const mixW = (c, k) => c.map((v) => v + (255 - v) * k);
+  function target() {
+    const vp = videoPalette();
+    if (vp) return vp.map(rgb);
+    const cs = getComputedStyle(document.documentElement);
+    return ['--c1', '--c2', '--c3'].map((k) => rgb(cs.getPropertyValue(k) || '#8b5cf6'));
+  }
+  // Inward depth of the wave at position u (0..1) along one side.
+  function depth(u, side, T, e) {
+    const a = Math.PI * 2;
+    return T * e * (0.62 + 0.22 * Math.sin(u * a * 1.15 + t * 0.7 + side * 1.9)
+      + 0.14 * Math.sin(u * a * 2.7 - t * 1.25 + side * 0.8)
+      + 0.07 * Math.sin(u * a * 6.3 + t * 2.1 + side * 2.6));
+  }
+  function band(ctx, W, H, T, e, side, cols, k, alpha) {
+    // side 0 top, 1 right, 2 bottom, 3 left; walk along the side, out at the edge, back along the wave
+    const len = side % 2 ? H : W, N = 48, pts = [];
+    for (let n = 0; n <= N; n++) { const u = n / N; pts.push([u * len, depth(u, side, T, e) * k]); }
+    const map = ([s, d]) => side === 0 ? [s, d] : side === 1 ? [W - d, s] : side === 2 ? [W - s, H - d] : [d, H - s];
+    const g = side % 2 ? ctx.createLinearGradient(0, 0, 0, H) : ctx.createLinearGradient(0, 0, W, 0);
+    const shift = (t * 0.03 + side * 0.25) % 1;
+    for (let n = 0; n <= 6; n++) { const c = cols[(n + side) % 3]; g.addColorStop(((n / 6) + shift) % 1, css(c, alpha)); }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    const o0 = map([0, 0]), o1 = map([len, 0]);
+    ctx.moveTo(...o0);
+    ctx.lineTo(...o1);
+    for (let n = pts.length - 1; n >= 0; n--) ctx.lineTo(...map(pts[n]));
+    ctx.closePath(); ctx.fill();
+  }
+  function draw(now) {
+    raf = 0;
+    if (!S.edgeGlow || document.hidden) return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const playing = !!st.playback?.is_playing;
+    if (!reduce) raf = requestAnimationFrame(draw);
+    if (now - last < 33 && !reduce) return; // ~30 fps is plenty for a soft glow
+    const dt = Math.min(0.1, (now - (last || now)) / 1000); last = now;
+    t += dt * (playing ? 1 : 0.25);
+    const c = $('#edgeCanvas'); if (!c) return;
+    const W = Math.round(innerWidth * SCALE), H = Math.round(innerHeight * SCALE);
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    const ctx = c.getContext('2d');
+    // ease toward the wanted colors so a change (new song, new part of the video) blends over ~1s
+    const want = target();
+    cur = cur ? cur.map((col, i) => col.map((v, j) => v + (want[i][j] - v) * Math.min(1, dt * 3))) : want;
+    const kick = Math.max(0, 1 - (now - kickAt) / 1400);
+    const e = (playing ? 1 + 0.08 * Math.sin(t * 2.6) : 0.85) + kick * 0.45;
+    const T = Math.min(W, H) * 0.12;
+    ctx.clearRect(0, 0, W, H);
+    // wide soft band in full color, then a thinner, hotter wave on top of it
+    ctx.filter = `blur(${Math.max(2, T * 0.32)}px)`;
+    for (let s = 0; s < 4; s++) band(ctx, W, H, T, e, s, cur, 1, 0.9);
+    ctx.globalCompositeOperation = document.body.classList.contains('light') ? 'source-over' : 'screen';
+    ctx.filter = `blur(${Math.max(1, T * 0.1)}px)`;
+    const hot = cur.map((col) => mixW(col, 0.12 + kick * 0.35));
+    for (let s = 0; s < 4; s++) band(ctx, W, H, T, e, s, hot, 0.45, 0.85);
+    ctx.filter = 'none'; ctx.globalCompositeOperation = 'source-over';
+  }
+  return {
+    start() { if (!raf && S.edgeGlow) raf = requestAnimationFrame(draw); },
+    kick() { kickAt = performance.now(); this.start(); }
+  };
+})();
+document.addEventListener('visibilitychange', () => edgeWave.start());
 window.addEventListener('message', (e) => {
   if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin || 'http://x').hostname)) return;
   let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
@@ -1570,9 +1797,11 @@ window.addEventListener('message', (e) => {
   if (d.event === 'infoDelivery' || d.event === 'initialDelivery' || d.event === 'onStateChange') {
     const info = d.info ?? {}; const state = typeof info === 'number' ? info : info.playerState;
     if (typeof info === 'object' && typeof info.currentTime === 'number') { vid.time = info.currentTime; vid.timeAt = Date.now(); }
+    if (typeof info === 'object' && info.duration > 0) vid.duration = info.duration;
     if (state === 1 && !vid.playing) {
       vid.playing = true; clearTimeout(vid.timer);
       document.body.classList.add('video-on');
+      loadVideoPalettes(vid.ids[vid.idx]);
       vid.lastPlay = null; syncVideo(true);
     }
   }
@@ -1598,7 +1827,7 @@ function updateClock() {
   $('#clockDate').textContent = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 let toastT;
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2800); }
+function toast(msg, ms = Math.max(2800, msg.length * 45)) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
 
 const LYRIC_LEAD_MS = 1000;
 function frame() {
@@ -1689,7 +1918,7 @@ function bindUI() {
     }
     else if (e.key.toLowerCase() === 'm') $('#btnMute').click();
   });
-  window.addEventListener('resize', () => layoutFlow());
+  window.addEventListener('resize', () => { layoutFlow(); nowPlayingLayout(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSoon(50); });
 }
 
@@ -1738,6 +1967,11 @@ async function start() {
 
 (async function boot() {
   S = { ...DEFAULTS, ...(await window.halo.getSettings()) };
+  // Older versions turned Play in Halo off after a refusal; a newly signed build gets a fresh try.
+  if (S.builtinUnsupported && S.builtinUnsupportedRev !== SIGN_REV) { S.builtinUnsupported = false; delete S.builtinUnsupportedRev; }
+  // Remember when you last clicked or pressed a key, so automatic steps never start the Spotify app.
+  addEventListener('pointerdown', () => { st.userActAt = Date.now(); }, true);
+  addEventListener('keydown', () => { st.userActAt = Date.now(); }, true);
   applySettings(); bindSettings(); bindUI(); bindPlayer(); bindConnect();
   drawVolume();
   setInterval(updateClock, 1000); updateClock();
