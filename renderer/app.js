@@ -104,7 +104,7 @@ function bindSettings() {
       applySettings(); saveSettings();
       if (k === 'showFlow' || k === 'showList') renderAll();
       if (k === 'coverSize') layoutFlow();
-      if (k === 'builtinPlayer') { if (S.builtinPlayer) { S.builtinUnsupported = false; builtin.givingUp = false; saveSettings(); startBuiltin(); } else { builtin.player?.disconnect(); builtin.player = null; builtin.ready = builtin.active = false; setBuiltinStatus('off'); } }
+      if (k === 'builtinPlayer') { if (S.builtinPlayer) { S.builtinUnsupported = false; builtin.givingUp = false; deadDevices.clear(); saveSettings(); startBuiltin(); } else { builtin.player?.disconnect(); builtin.player = null; builtin.ready = builtin.active = false; setBuiltinStatus('off'); } }
       if (k === 'musicVideo') { if (S.musicVideo) loadVideo(st.playback?.item); else stopVideo(); }
     });
   });
@@ -237,38 +237,63 @@ async function api(path, { method = 'GET', body, query } = {}, attempt = 0) {
 
 // Make sure some Spotify device is active. Spotify parks an idle player as "inactive" and then
 // refuses play/next/previous until playback is transferred to a device again.
-async function ensureDevice({ play = false } = {}) {
-  let devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-  // Leave out Halo's own built-in device unless it's actually working.
-  let usable = devices.filter((d) => !d.is_restricted && (builtin.ready || (d.id !== builtin.deviceId && d.name !== 'Halo Music')));
-  const active = usable.find((d) => d.is_active);
+// Devices can also be listed but unreachable ("Device not found"): a sleeping Spotify app, a phone
+// that went offline, or Halo's own player when Spotify won't stream to it. Those are skipped and
+// the next device is tried; if none answers, the Spotify app is woken up in the background.
+const deadDevices = new Map(); // device id -> when it last failed
+const isDead = (id) => Date.now() - (deadDevices.get(id) || 0) < 90000;
+const listDevices = async () => (await api('/me/player/devices').catch(() => null))?.devices || [];
+const isHaloDevice = (d) => d.id === builtin.deviceId || d.name === 'Halo Music';
+// Halo's own player only counts once Spotify itself lists it (otherwise it isn't really registered).
+const usableDevice = (d, exclude) => d && !d.is_restricted && d.id !== exclude && !isDead(d.id) && (!isHaloDevice(d) || (builtin.ready && d.id === builtin.deviceId));
+const isGone = (e) => e?.status === 404 || e?.status === 502 || e?.status === 503 || /device not found/i.test(e?.message || '');
+
+async function transferTo(id, play, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    try { await api('/me/player', { method: 'PUT', body: { device_ids: [id], play } }); return true; }
+    catch (e) { if (!isGone(e)) throw e; if (i < tries - 1) await sleep(600 * (i + 1)); }
+  }
+  markDead(id);
+  return false;
+}
+function markDead(id) {
+  if (!id) return;
+  deadDevices.set(id, Date.now());
+  if (S.lastDeviceId === id) { S.lastDeviceId = null; saveSettings(); }
+  if (id === builtin.deviceId && builtin.player) disableBuiltin('Spotify can’t reach the player inside Halo on this PC');
+}
+
+async function ensureDevice({ play = false, exclude } = {}) {
+  let devices = await listDevices();
+  const usable = () => devices.filter((d) => usableDevice(d, exclude));
+  const active = usable().find((d) => d.is_active);
   if (active && !play) return active.id;
-  let devId = active?.id;
-  // 1) Halo's own built-in player, 2) the device you used last, 3) this PC, 4) anything.
-  if (!devId && builtin.ready) devId = builtin.deviceId;
-  if (!devId) devId = (usable.find((d) => d.id === S.lastDeviceId) || usable.find((d) => d.type === 'Computer') || usable[0])?.id;
-  if (!devId) {
-    // Nothing available: start the Spotify app hidden in the background and wait for it.
-    toast('Starting Spotify in the background…');
-    const how = await window.halo.launchSpotify().catch(() => 'missing');
-    if (how !== 'missing') {
-      for (let i = 0; i < 16 && !devId; i++) {
-        await sleep(1000);
-        if (builtin.ready) { devId = builtin.deviceId; break; }
-        devices = (await api('/me/player/devices').catch(() => null))?.devices || [];
-        devId = devices.find((d) => !d.is_restricted && d.name !== 'Halo Music')?.id;
+  // Order: the active one, Halo's own player, the device you used last, this PC, anything else.
+  const order = (list) => {
+    const pick = [list.find((d) => d.is_active), builtin.ready && list.find((d) => d.id === builtin.deviceId),
+      list.find((d) => d.id === S.lastDeviceId), ...list.filter((d) => d.type === 'Computer'), ...list];
+    return [...new Set(pick.filter(Boolean).map((d) => d.id))];
+  };
+  for (const id of order(usable())) {
+    if (await transferTo(id, play)) { rememberDevice(id); await waitForDevice(id); return id; }
+  }
+  // Nothing reachable: start (or wake) the Spotify app hidden in the background and wait for it.
+  toast('Starting Spotify in the background…');
+  const how = await window.halo.launchSpotify().catch(() => 'missing');
+  if (how !== 'missing') {
+    [...deadDevices.keys()].forEach((id) => { if (id !== builtin.deviceId) deadDevices.delete(id); }); // it may answer now
+    for (let i = 0; i < 20; i++) {
+      await sleep(1000);
+      devices = await listDevices();
+      const cand = order(usable().filter((d) => !isHaloDevice(d) || builtin.ready));
+      for (const id of cand) {
+        if (await transferTo(id, play, 2)) { rememberDevice(id); await waitForDevice(id); return id; }
       }
     }
   }
-  if (!devId) {
-    toast('Couldn’t find a way to play. Turn on “Play inside Halo” in Settings, or install the Spotify app.');
-    openDeviceMenu();
-    const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; throw e;
-  }
-  await api('/me/player', { method: 'PUT', body: { device_ids: [devId], play } });
-  rememberDevice(devId);
-  await waitForDevice(devId);
-  return devId;
+  toast('Couldn’t reach Spotify on any device. Open the Spotify app on this PC (or your phone), play anything once, then try again.');
+  openDeviceMenu();
+  const e = new ApiError(404, { error: { message: 'No device', reason: 'NO_ACTIVE_DEVICE' } }); e.handled = true; throw e;
 }
 // Wait (up to ~2.5s) until Spotify reports the device as the active one, instead of a fixed pause.
 async function waitForDevice(id) {
@@ -283,6 +308,7 @@ function rememberDevice(id) { if (id && S.lastDeviceId !== id) { S.lastDeviceId 
 
 function friendly(e) {
   if (e.reason === 'PREMIUM_REQUIRED') return 'Controlling playback needs Spotify Premium.';
+  if (isGone(e) || e.reason === 'NO_ACTIVE_DEVICE') return 'Spotify couldn’t reach that device. Open the Spotify app on this PC or pick another device with the Spotify button.';
   if (e.status === 429) return 'Spotify is busy (too many requests). Try again in a few seconds.';
   return e.message || 'Spotify refused that action.';
 }
@@ -295,14 +321,21 @@ async function cmd(path, opts = {}, { quiet403 = false } = {}) {
     return await api(path, opts);
   } catch (e) {
     let err = e;
-    if (e.status === 404 || e.reason === 'NO_ACTIVE_DEVICE') {
+    if (isGone(e) || e.reason === 'NO_ACTIVE_DEVICE') {
       try {
-        const id = await ensureDevice();
-        try { return await api(path, { ...opts, query: { ...(opts.query || {}), device_id: id } }); }
+        const run = (id) => api(path, { ...opts, query: { ...(opts.query || {}), device_id: id } });
+        let id = await ensureDevice();
+        try { return await run(id); }
         catch (e2) {
-          if (e2.status !== 404) throw e2;
+          if (!isGone(e2)) throw e2;
           await sleep(900); // the device can take a moment to wake up
-          return await api(path, { ...opts, query: { ...(opts.query || {}), device_id: id } });
+          try { return await run(id); }
+          catch (e4) {
+            if (!isGone(e4)) throw e4;
+            markDead(id); // listed but unreachable: use another device
+            id = await ensureDevice({ exclude: id });
+            return await run(id);
+          }
         }
       } catch (e3) { err = e3; }
     }
@@ -691,14 +724,7 @@ function initBuiltin() {
 async function onBuiltinPlaybackError(message) {
   if (builtin.everPlayed) return toast(`Couldn\u2019t play this song (${message || 'playback error'})`);
   if (builtin.givingUp) return;
-  builtin.givingUp = true;
-  const player = builtin.player;
-  try { await player?.pause(); } catch {}
-  try { player?.disconnect(); } catch {}
-  builtin.player = null; builtin.ready = false; builtin.active = false;
-  S.builtinPlayer = false; S.builtinUnsupported = true; saveSettings(); applySettings();
-  setBuiltinStatus('failed', 'Spotify won\u2019t play inside Halo on this PC');
-  toast('Spotify won\u2019t play inside Halo on this PC. Using the Spotify app in the background instead.');
+  disableBuiltin('Spotify won\u2019t play inside Halo on this PC');
   const req = st.lastPlayRequest && Date.now() - st.lastPlayRequest.at < 120000 ? st.lastPlayRequest.body : null;
   const body = req || (st.playback?.item?.uri ? { uris: [st.playback.item.uri] } : null);
   try {
@@ -706,6 +732,19 @@ async function onBuiltinPlaybackError(message) {
     if (body) await api('/me/player/play', { method: 'PUT', body, query: { device_id: id } });
   } catch (e) { if (!e.handled) toast(friendly(e)); }
   refreshSoon();
+}
+
+function disableBuiltin(why) {
+  if (builtin.givingUp) return;
+  builtin.givingUp = true;
+  const player = builtin.player;
+  player?.pause().catch(() => {});
+  try { player?.disconnect(); } catch {}
+  if (builtin.deviceId) deadDevices.set(builtin.deviceId, Date.now());
+  builtin.player = null; builtin.ready = false; builtin.active = false;
+  S.builtinPlayer = false; S.builtinUnsupported = true; saveSettings(); applySettings();
+  setBuiltinStatus('failed', why);
+  toast(`${why}. Using the Spotify app in the background instead.`);
 }
 
 // The SDK reports changes instantly, so the screen updates without waiting for the next poll.
@@ -993,7 +1032,10 @@ async function openDeviceMenu() {
       ${d.is_active ? '<span class="check"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg></span>' : ''}
     </button>`).join('') : '<div class="menu-empty">No devices found. Open the Spotify app on this PC, your phone or a speaker, then reopen this menu.</div>');
   $$('.menu-item', m).forEach((b) => b.onclick = async () => {
-    try { await api('/me/player', { method: 'PUT', body: { device_ids: [b.dataset.id], play: true } }); rememberDevice(b.dataset.id); toast('Switched device'); } catch (e) { toast(friendly(e)); }
+    try {
+      if (await transferTo(b.dataset.id, true)) { rememberDevice(b.dataset.id); toast('Switched device'); }
+      else toast(`Spotify couldn’t reach “${b.querySelector('div')?.textContent || 'that device'}”. Open Spotify on it and try again.`);
+    } catch (e) { toast(friendly(e)); }
     closePops(); refreshSoon(800);
   });
   if (m.contains(document.activeElement) || document.activeElement?.matches('#btnDevices, #stDevBtn')) $('.menu-item', m)?.focus({ preventScroll: true });
@@ -1089,7 +1131,7 @@ function renderLyricLines() {
 function tickLyrics(ms) {
   if (!lyricState.open || !lyricState.lines.length) return;
   const L = lyricState.lines;
-  let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms + 150) i = k; else break; }
+  let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms) i = k; else break; }
   // Lines mode
   if (i !== lyricState.lineIdx) {
     lyricState.lineIdx = i;
@@ -1141,7 +1183,7 @@ function toggleLyrics(force) {
 let ambKey = null;
 function tickAmbient(ms) {
   const L = lyricState.lines, el = $('#ambientLyric');
-  let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms + 150) i = k; else break; }
+  let i = -1; for (let k = 0; k < L.length; k++) { if (L[k].t <= ms) i = k; else break; }
   const text = i >= 0 ? L[i].text : '';
   const key = `${lyricState.forId}:${i}`;
   if (key === ambKey) return; ambKey = key;
@@ -1287,9 +1329,12 @@ function updateClock() {
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2800); }
 
+const LYRIC_LEAD_MS = 1000;
 function frame() {
   if (st.playback?.item && !st.seeking) drawProgress(progressNow());
-  if (lyricState.open) tickLyrics(progressNow()); else if (S.ambientLyrics) tickAmbient(progressNow());
+  // Lyrics run 1 second ahead of the music so you can read the next line before you sing it.
+  const lyricMs = progressNow() + LYRIC_LEAD_MS;
+  if (lyricState.open) tickLyrics(lyricMs); else if (S.ambientLyrics) tickAmbient(lyricMs);
   requestAnimationFrame(frame);
 }
 
