@@ -12,6 +12,16 @@ const img = (images, want = 300) => {
   const sorted = [...images].sort((a, b) => (a.width || 0) - (b.width || 0));
   return (sorted.find((i) => (i.width || 640) >= want) || sorted[sorted.length - 1]).url;
 };
+// Make a non-button element behave like a button: focusable, Enter/Space activate it.
+function activatable(el, fn, label) {
+  el.tabIndex = 0; el.setAttribute('role', 'button'); if (label) el.setAttribute('aria-label', label);
+  el.onclick = fn;
+  el.onkeydown = (e) => {
+    if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault(); e.stopPropagation(); fn(e);
+  };
+  return el;
+}
 const artists = (t) => (t?.artists || []).map((a) => a.name).join(', ') || t?.show?.name || '';
 
 // ---------------------------------------------------------------- settings
@@ -34,21 +44,48 @@ function applySettings() {
   b.classList.toggle('art-wallpaper', S.artWallpaper);
   b.classList.toggle('ly-sans', S.lyricFont === 'sans');
   b.classList.toggle('no-ambient', !S.ambientLyrics);
-  b.classList.toggle('ly-lines-mode', S.lyricStyle === 'lines');
+  syncLyricMode();
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
   document.documentElement.style.setProperty('--blur', `${S.blur}px`);
   document.documentElement.style.setProperty('--cover-scale', (S.coverSize / 100).toFixed(2));
   document.documentElement.style.setProperty('--video-bright', (S.videoBright / 100).toFixed(2));
   document.documentElement.style.setProperty('--glass-a', (S.glass / 100).toFixed(2));
-  $('#wheels').classList.toggle('disabled', S.artColors && !!artPalette);
+  $('#wheels').classList.toggle('dim', S.artColors && !!artPalette);
   $$('[data-set]').forEach((el) => {
     const k = el.dataset.set;
-    if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
+    if (el.type === 'checkbox') el.checked = !!S[k]; else { el.value = S[k]; drawRange(el); }
   });
-  $$('[data-seg]').forEach((seg) => $$('button', seg).forEach((b2) => b2.classList.toggle('on', b2.dataset.v === String(S[seg.dataset.seg]))));
+  $$('[data-seg]').forEach((seg) => $$('button', seg).forEach((b2) => {
+    const on = b2.dataset.v === String(S[seg.dataset.seg]);
+    b2.classList.toggle('on', on); b2.setAttribute('aria-pressed', String(on));
+  }));
+  // Options that only matter while another one is on are shown as unavailable (not hidden).
+  const dep = { clock24: S.showClock, coverSize: S.showFlow, videoBright: S.musicVideo, blur: S.artWallpaper };
+  Object.entries(dep).forEach(([k, on]) => {
+    const el = $(`[data-set="${k}"]`); if (!el) return;
+    el.disabled = !on; el.closest('.st-row')?.classList.toggle('off', !on);
+  });
+  const wheelsLocked = S.artColors && !!artPalette;
+  $('#wheelHint').textContent = wheelsLocked ? 'Using colors from the artwork. Pick a color to use your own.' : S.artColors ? 'Colors come from the artwork once a song plays.' : 'Drag on a wheel, or focus it and use the arrow keys.';
   applyColors();
   updateClock();
+}
+
+// Plain (unsynced) lyrics can only be shown as lines, whatever the style setting says.
+function syncLyricMode() {
+  const plainOnly = !lyricState.lines.length && !!lyricState.plain;
+  document.body.classList.toggle('ly-lines-mode', plainOnly || S.lyricStyle === 'lines');
+}
+// Range sliders show their value and fill up to the thumb.
+const RANGE_FMT = { coverSize: (v) => `${v}%`, videoBright: (v) => `${v}%`, blur: (v) => `${v}px`, glass: (v) => `${v}%` };
+function drawRange(el) {
+  const min = Number(el.min), max = Number(el.max), v = Number(el.value);
+  el.style.setProperty('--val', `${((v - min) / (max - min)) * 100}%`);
+  const out = el.closest('.st-row')?.querySelector('.st-val');
+  const text = (RANGE_FMT[el.dataset.set] || String)(v);
+  if (out) out.textContent = text;
+  el.setAttribute('aria-valuetext', text);
 }
 
 let artPalette = null;
@@ -90,6 +127,17 @@ function bindSettings() {
       S.artColors = false;
       applySettings();
     };
+    w.addEventListener('keydown', (e) => {
+      const keys = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, .08], ArrowDown: [0, -.08] };
+      const d = keys[e.key]; if (!d) return;
+      e.preventDefault(); e.stopPropagation();
+      const cur = getComputedStyle(document.documentElement).getPropertyValue(`--c${{ primary: 1, secondary: 2, tertiary: 3 }[key]}`).trim();
+      const [h, s0] = hexToHsl(cur || S[key]);
+      const sat = clamp((s0 - 0.35) / 0.65 + d[1], 0, 1);
+      S[key] = hslToHex((h + d[0] + 360) % 360, 0.35 + sat * 0.65, 0.62 - sat * 0.1);
+      S.artColors = false; applySettings();
+      clearTimeout(w.saveT); w.saveT = setTimeout(saveSettings, 400);
+    });
     w.addEventListener('pointerdown', (e) => {
       w.setPointerCapture(e.pointerId); w.classList.add('drag'); pick(e);
       const mv = (ev) => pick(ev);
@@ -115,6 +163,7 @@ function positionWheels() {
     k.style.left = `${50 + Math.cos(ang) * sat * 50}%`;
     k.style.top = `${50 + Math.sin(ang) * sat * 50}%`;
     k.style.background = hex;
+    w.setAttribute('aria-valuetext', `${hex} (hue ${Math.round(h)}°, ${Math.round(sat * 100)}% saturation)`);
   });
 }
 function hslToHex(h, s, l) {
@@ -341,8 +390,11 @@ function onPlayback() {
   const p = st.playback, item = p?.item;
   document.body.classList.toggle('paused', !p?.is_playing);
   $('#icoPlay').innerHTML = p?.is_playing ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M8 5.5v13l11-6.5z"/>';
-  $('#btnShuffle').classList.toggle('active', !!p?.shuffle_state);
-  const rep = $('#btnRepeat'); rep.classList.toggle('active', p?.repeat_state && p.repeat_state !== 'off'); rep.classList.toggle('one', p?.repeat_state === 'track');
+  $('#btnPlay').setAttribute('aria-label', p?.is_playing ? 'Pause' : 'Play'); $('#btnPlay').title = p?.is_playing ? 'Pause (Space)' : 'Play (Space)';
+  const sh = $('#btnShuffle'); sh.classList.toggle('active', !!p?.shuffle_state); sh.setAttribute('aria-pressed', String(!!p?.shuffle_state));
+  const rep = $('#btnRepeat'), rs = p?.repeat_state || 'off';
+  rep.classList.toggle('active', rs !== 'off'); rep.classList.toggle('one', rs === 'track'); rep.setAttribute('aria-pressed', String(rs !== 'off'));
+  rep.title = rep.ariaLabel = { off: 'Repeat: off', context: 'Repeat: all', track: 'Repeat: this song' }[rs];
   if (p?.device && !st.volDragging && Date.now() - st.volSetAt > 2500) {
     const v = p.device.volume_percent, known = S.deviceVolumes?.[p.device.id];
     // Some devices (often the Windows desktop app) report 0 or nothing even while playing at
@@ -485,13 +537,20 @@ function renderFlow() {
       // Enter from the side
       el.style.transform = `translateX(${(i - curIdx) * size * 0.9 + 200}px) translateZ(-400px) rotateY(-50deg)`;
       el.style.opacity = '0';
+      // Arrow keys on a focused cover browse the flow, like the scroll wheel.
+      el.addEventListener('keydown', (e) => {
+        const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d || e.shiftKey) return;
+        e.preventDefault(); e.stopPropagation(); browseBy(d);
+        requestAnimationFrame(() => $$('.card', flow).find((c) => c.dataset.key !== 'dead' && c._offset === st.browse)?.focus({ preventScroll: true }));
+      });
       flow.appendChild(el);
     }
     $('.card-art', el).style.backgroundImage = art ? `url("${art}")` : '';
     $('.card-reflect', el).style.backgroundImage = art ? `url("${art}")` : '';
     $('.t', el).textContent = it.t.name; $('.a', el).textContent = artists(it.t);
-    el.onclick = () => onCardClick(it, i - curIdx);
-    el._offset = i - curIdx;
+    const off = i - curIdx;
+    activatable(el, () => onCardClick(it, off), `${it.t.name}, ${artists(it.t)}${it.kind === 'current' ? ' (now playing)' : it.kind === 'recent' ? ' (played before)' : ' (up next)'}`);
+    el._offset = off;
   });
   $$('.card', flow).forEach((el) => {
     if (!keep.has(el.dataset.key)) {
@@ -520,6 +579,7 @@ function layoutFlow() {
     el.style.filter = o === 0 ? 'none' : `brightness(${1 - Math.min(a, 4) * 0.12})`;
     el.classList.toggle('center', o === 0);
     el.style.pointerEvents = a > 5 ? 'none' : '';
+    el.tabIndex = o === 0 && S.showFlow ? 0 : -1; // one tab stop; arrows move between covers
     const badge = el.querySelector('.badge');
     if (el.dataset.key.startsWith('c:') && st.browse !== 0) { if (!badge) $('.card-art', el).insertAdjacentHTML('afterbegin', '<span class="badge">Now playing</span>'); }
     else if (badge) badge.remove();
@@ -725,13 +785,13 @@ function trackRow(t, { current = false, onClick, delay = 0 } = {}) {
   el.innerHTML = `${art ? `<img src="${esc(art)}" alt="">` : '<div class="ll-ph"></div>'}
     <div class="ll-txt"><div class="ll-t">${esc(t.name)}</div><div class="ll-a">${esc(t.type === 'playlist' ? playlistSub(t) : artists(t))}</div></div>
     ${current ? '<div class="eq"><i></i><i></i><i></i></div>' : ''}`;
-  el.onclick = onClick;
+  activatable(el, onClick, `${t.name}, ${t.type === 'playlist' ? playlistSub(t) : artists(t)}${current ? ' (playing)' : ''}`);
   return el;
 }
 
 async function renderList() {
   const box = $('#llItems'); const frag = document.createDocumentFragment();
-  $$('.ll-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === llTab));
+  $$('.ll-tab').forEach((b) => { b.classList.toggle('active', b.dataset.tab === llTab); b.setAttribute('aria-selected', String(b.dataset.tab === llTab)); });
   const cur = st.playback?.item || st.lastItem;
   if (llTab === 'recent') {
     frag.append(headEl('Recently played'));
@@ -812,6 +872,15 @@ async function prevTrack() {
   refreshSoon(500);
 }
 
+// Seek the current song (Spotify Connect device or the built-in player) and update the screen at once.
+function seekTo(ms) {
+  const dur = st.playback?.item?.duration_ms; if (!dur) return;
+  const pos = Math.round(clamp(ms, 0, dur));
+  st.playback.progress_ms = pos; st.fetchedAt = Date.now(); lyricState.lineIdx = -2; lyricState.wordKey = '';
+  drawProgress(pos);
+  (builtinActive() ? builtin.player.seek(pos) : cmd('/me/player/seek', { method: 'PUT', query: { position_ms: pos } })).catch(() => {}).finally(() => refreshSoon(500));
+}
+
 async function playUris(uris) { try { await cmd('/me/player/play', { method: 'PUT', body: { uris } }); } catch {} refreshSoon(600); }
 async function playContext(context_uri, offsetUri) {
   const body = { context_uri }; if (offsetUri) body.offset = { uri: offsetUri };
@@ -849,15 +918,13 @@ function bindPlayer() {
   // Seek slider
   dragSlider($('#seek'), (f, done) => {
     const dur = st.playback?.item?.duration_ms || 0; st.seeking = !done;
+    if (!dur) { st.seeking = false; return; }
     drawProgress(f * dur);
-    if (done && dur) {
-      const pos = Math.round(f * dur); st.playback.progress_ms = pos; st.fetchedAt = Date.now();
-      (builtinActive() ? builtin.player.seek(pos) : cmd('/me/player/seek', { method: 'PUT', query: { position_ms: pos } })).catch(() => {}).finally(() => refreshSoon(500));
-      lyricState.lineIdx = -2;
-    }
-  });
+    if (done) seekTo(f * dur);
+  }, (dir, big) => seekTo(progressNow() + dir * (big ? 30000 : 5000)));
   // Volume slider
-  dragSlider($('#vol'), (f, done) => { st.volDragging = !done; st.volume = Math.round(f * 100); drawVolume(); if (done) setVolume(st.volume); else volDebounced(); });
+  dragSlider($('#vol'), (f, done) => { st.volDragging = !done; st.volume = Math.round(f * 100); drawVolume(); if (done) setVolume(st.volume); else volDebounced(); },
+    (dir, big) => { st.volume = clamp(st.volume + dir * (big ? 20 : 5), 0, 100); drawVolume(); volDebounced(); });
 }
 let volT; const volDebounced = () => { clearTimeout(volT); volT = setTimeout(() => setVolume(st.volume, true), 160); };
 async function setVolume(v, quiet) {
@@ -868,8 +935,16 @@ async function setVolume(v, quiet) {
   try { await cmd('/me/player/volume', { method: 'PUT', query: { volume_percent: st.volume } }); }
   catch (e) { if (!quiet && e.status === 403) toast('This device does not allow volume control.'); }
 }
-function dragSlider(el, cb) {
+// Pointer dragging plus keyboard (arrows, Page Up/Down, Home/End) for the seek and volume bars.
+function dragSlider(el, cb, step) {
+  el.addEventListener('keydown', (e) => {
+    if (el.getAttribute('aria-disabled') === 'true') return;
+    const dir = { ArrowRight: 1, ArrowUp: 1, PageUp: 1, ArrowLeft: -1, ArrowDown: -1, PageDown: -1 }[e.key];
+    if (dir) { e.preventDefault(); e.stopPropagation(); step(dir, e.key.startsWith('Page') || e.shiftKey); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); e.stopPropagation(); cb(e.key === 'Home' ? 0 : 1, true); }
+  });
   el.addEventListener('pointerdown', (e) => {
+    if (el.getAttribute('aria-disabled') === 'true') return;
     el.setPointerCapture(e.pointerId); el.classList.add('drag');
     const f = (ev) => { const r = el.getBoundingClientRect(); return clamp((ev.clientX - r.left) / r.width, 0, 1); };
     cb(f(e), false);
@@ -881,17 +956,28 @@ function dragSlider(el, cb) {
 function drawProgress(ms) {
   const dur = st.playback?.item?.duration_ms || 0; const f = dur ? ms / dur : 0;
   $('#seekFill').style.width = `${f * 100}%`; $('#seekKnob').style.left = `${f * 100}%`;
-  $('#tCur').textContent = fmt(ms);
+  const t = fmt(ms);
+  if ($('#tCur').textContent !== t) {
+    $('#tCur').textContent = t;
+    const seek = $('#seek'); seek.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+    seek.setAttribute('aria-valuetext', `${t} of ${fmt(dur)}`); seek.setAttribute('aria-disabled', String(!dur));
+  }
 }
 function drawVolume() {
   $('#volFill').style.width = `${st.volume}%`; $('#volKnob').style.left = `${st.volume}%`;
-  $('#btnMute').classList.toggle('muted', st.volume === 0);
+  const vol = $('#vol'); vol.setAttribute('aria-valuenow', String(st.volume)); vol.setAttribute('aria-valuetext', `${st.volume}%`);
+  const m = $('#btnMute'); m.classList.toggle('muted', st.volume === 0);
+  m.setAttribute('aria-label', st.volume === 0 ? 'Unmute' : 'Mute'); m.title = st.volume === 0 ? 'Unmute (M)' : 'Mute (M)';
 }
-function drawLike() { $('#btnLike').classList.toggle('liked', st.liked); }
+function drawLike() {
+  const b = $('#btnLike'), it = st.playback?.item, can = !!(it?.id && it.type === 'track');
+  b.classList.toggle('liked', st.liked); b.disabled = !can; b.setAttribute('aria-pressed', String(!!st.liked));
+  b.title = !can ? 'Nothing to save' : st.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs';
+}
 
 // ---------------------------------------------------------------- devices
 async function openDeviceMenu() {
-  closePops(); const m = $('#deviceMenu'); m.classList.remove('hidden');
+  closePops(); const m = $('#deviceMenu'); m.classList.remove('hidden'); $('#btnDevices').setAttribute('aria-expanded', 'true');
   m.innerHTML = '<div class="menu-head">Play on</div><div class="menu-empty">Looking for devices…</div>';
   let devices = [];
   try { devices = (await api('/me/player/devices'))?.devices || []; } catch {}
@@ -901,7 +987,7 @@ async function openDeviceMenu() {
     Speaker: '<svg viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="3"/><circle cx="12" cy="14" r="3.5"/><circle cx="12" cy="7" r="1"/></svg>'
   }[t] || '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>');
   m.innerHTML = '<div class="menu-head">Play on</div>' + (devices.length ? devices.map((d) => `
-    <button class="menu-item ${d.is_active ? 'on' : ''}" data-id="${esc(d.id)}">
+    <button class="menu-item ${d.is_active ? 'on' : ''}" role="menuitemradio" aria-checked="${d.is_active}" data-id="${esc(d.id)}">
       <span class="mi-ico">${icon(d.type)}</span>
       <span><div>${esc(d.name)}</div><div class="mi-sub">${esc(d.type)}${d.is_active ? ' · Playing' : ''}</div></span>
       ${d.is_active ? '<span class="check"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg></span>' : ''}
@@ -910,6 +996,7 @@ async function openDeviceMenu() {
     try { await api('/me/player', { method: 'PUT', body: { device_ids: [b.dataset.id], play: true } }); rememberDevice(b.dataset.id); toast('Switched device'); } catch (e) { toast(friendly(e)); }
     closePops(); refreshSoon(800);
   });
+  if (m.contains(document.activeElement) || document.activeElement?.matches('#btnDevices, #stDevBtn')) $('.menu-item', m)?.focus({ preventScroll: true });
   renderSettingsDevices(devices);
 }
 function renderSettingsDevices(devices) {
@@ -924,11 +1011,12 @@ function renderSettingsDevices(devices) {
 // ---------------------------------------------------------------- search
 let searchT, searchSeq = 0;
 function openSearch() {
-  closePops(); $('#search').classList.remove('hidden'); $('#btnSearchTop').classList.add('on');
+  closePops(); $('#search').classList.remove('hidden'); $('#btnSearchTop').classList.add('on'); $('#btnSearch').classList.add('active');
   const i = $('#searchInput'); i.focus(); i.select();
 }
 function closePops() {
-  $('#search').classList.add('hidden'); $('#deviceMenu').classList.add('hidden'); $('#btnSearchTop').classList.remove('on');
+  $('#search').classList.add('hidden'); $('#deviceMenu').classList.add('hidden'); $('#btnSearchTop').classList.remove('on'); $('#btnSearch').classList.remove('active');
+  $('#btnDevices').setAttribute('aria-expanded', 'false');
 }
 async function runSearch(q) {
   const seq = ++searchSeq; const box = $('#searchResults');
@@ -947,7 +1035,7 @@ async function runSearch(q) {
     <div class="sr-card ${round ? 'round' : ''}" data-kind="${kind}" data-i="${idx}">
       ${img(o.album?.images || o.images, 200) ? `<img src="${esc(img(o.album?.images || o.images, 200))}" alt="" loading="lazy">` : '<div class="ph"></div>'}
       <div class="play-fab">${playIco}</div>
-      ${kind === 'track' ? `<button class="add-q" title="Add to queue">${qIco}</button>` : ''}
+      ${kind === 'track' ? `<button class="add-q" title="Add to queue" aria-label="Add ${esc(o.name)} to queue">${qIco}</button>` : ''}
       <div class="t">${esc(o.name)}</div><div class="a">${esc(sub)}</div>
     </div>`;
   const section = (title, html, delay) => html ? `<div class="sr-section" style="animation-delay:${delay}ms"><div class="sr-title">${title}</div><div class="sr-row">${html}</div></div>` : '';
@@ -960,13 +1048,14 @@ async function runSearch(q) {
   const lists = { track: tracks, artist: arts, album: albums, playlist: pls };
   $$('.sr-card', box).forEach((c) => {
     const o = lists[c.dataset.kind][Number(c.dataset.i)];
-    c.onclick = (e) => {
-      if (e.target.closest('.add-q')) { e.stopPropagation(); return addToQueue(o.uri, o.name); }
-      if (c.dataset.kind === 'artist') return openArtist(o, q);
-      if (c.dataset.kind === 'track') { showNow(o, []); o.album?.uri ? playContext(o.album.uri, o.uri) : playUris([o.uri]); }
+    const kind = c.dataset.kind;
+    activatable(c, (e) => {
+      if (e.target.closest?.('.add-q')) { e.stopPropagation(); return addToQueue(o.uri, o.name); }
+      if (kind === 'artist') return openArtist(o, q);
+      if (kind === 'track') { showNow(o, []); o.album?.uri ? playContext(o.album.uri, o.uri) : playUris([o.uri]); }
       else playContext(o.uri);
       toast(`Playing ${o.name}`);
-    };
+    }, kind === 'artist' ? `Open artist ${o.name}` : `Play ${kind} ${o.name}`);
   });
 }
 
@@ -990,15 +1079,12 @@ function renderLyricLines() {
   const box = $('#lyLines');
   const src = lyricState.lines.length ? lyricState.lines.map((l) => l.text) : (lyricState.plain || []);
   box.innerHTML = `<div class="ly-lines-inner">${src.map((t, i) => `<div class="ly-line" data-i="${i}">${esc(t) || '♪'}</div>`).join('')}</div>`;
-  $$('.ly-line', box).forEach((el) => el.onclick = () => {
-    const l = lyricState.lines[Number(el.dataset.i)]; if (!l) return;
-    cmd('/me/player/seek', { method: 'PUT', query: { position_ms: Math.round(l.t) } }).catch(() => {});
-    st.playback.progress_ms = l.t; st.fetchedAt = Date.now(); lyricState.lineIdx = -2;
-  });
+  if (lyricState.lines.length) $$('.ly-line', box).forEach((el) => activatable(el, () => {
+    const l = lyricState.lines[Number(el.dataset.i)]; if (l) seekTo(l.t);
+  }));
   const none = !src.length;
   $('#lyEmpty').classList.toggle('hidden', !none);
-  if (!lyricState.lines.length && lyricState.plain) document.body.classList.add('ly-lines-mode');
-  else document.body.classList.toggle('ly-lines-mode', S.lyricStyle === 'lines');
+  syncLyricMode();
 }
 function tickLyrics(ms) {
   if (!lyricState.open || !lyricState.lines.length) return;
@@ -1045,6 +1131,9 @@ function toggleLyrics(force) {
   const open = force ?? !lyricState.open; lyricState.open = open;
   $('#lyrics').classList.toggle('hidden', !open);
   $('#btnLyrics').classList.toggle('active', open); $('#btnLyricsTop').classList.toggle('on', open);
+  $('#btnLyrics').setAttribute('aria-pressed', String(open)); $('#btnLyricsTop').setAttribute('aria-pressed', String(open));
+  if (open) { toggleLyrics.from = document.activeElement; requestAnimationFrame(() => $('#lyClose').focus({ preventScroll: true })); }
+  else if (toggleLyrics.from?.isConnected) toggleLyrics.from.focus({ preventScroll: true });
   lyricState.lineIdx = -2; lyricState.wordKey = '';
   if (open) { $('#lyWord').innerHTML = ''; renderLyricLines(); }
 }
@@ -1099,12 +1188,15 @@ async function openArtist(artist, backQuery) {
     <div class="av-track ${t.id === curId ? 'on' : ''}" data-i="${i}" style="animation-delay:${i * 30}ms">
       <div class="n">${i + 1}</div><img src="${esc(img(t.album?.images, 64))}" alt="">
       <div style="min-width:0"><div class="t">${esc(t.name)}${t.explicit ? '<span class="explicit">E</span>' : ''}</div><div class="a">${esc(t.album?.name || '')}</div></div>
-      <div class="d">${fmt(t.duration_ms)}</div><button class="q" title="Add to queue">${qIco}</button>
+      <div class="d">${fmt(t.duration_ms)}</div><button class="q" title="Add to queue" aria-label="Add ${esc(t.name)} to queue">${qIco}</button>
     </div>`).join('') || '<div class="muted" style="padding:8px">No songs found</div>';
-  $$('.av-track', box).forEach((row) => row.onclick = (e) => {
+  $$('.av-track', box).forEach((row) => {
     const t = tracks[Number(row.dataset.i)];
-    if (e.target.closest('.q')) return addToQueue(t.uri, t.name);
-    playUris(tracks.slice(Number(row.dataset.i)).map((x) => x.uri)); toast(`Playing ${t.name}`);
+    activatable(row, (e) => {
+      if (e.target.closest?.('.q')) return addToQueue(t.uri, t.name);
+      showNow(t, tracks.slice(Number(row.dataset.i) + 1));
+      playUris(tracks.slice(Number(row.dataset.i)).map((x) => x.uri)); toast(`Playing ${t.name}`);
+    }, `Play ${t.name}`);
   });
 
   try {
@@ -1113,7 +1205,7 @@ async function openArtist(artist, backQuery) {
     $('#avAlbums').innerHTML = `<div class="sr-title">Albums & Singles</div><div class="sr-row">${al.map((a, i) => `
       <div class="sr-card" data-i="${i}"><img src="${esc(img(a.images, 200))}" alt="" loading="lazy"><div class="play-fab">${playIco}</div>
       <div class="t">${esc(a.name)}</div><div class="a">${esc((a.release_date || '').slice(0, 4))} · ${esc(a.album_type === 'single' ? 'Single' : 'Album')}</div></div>`).join('')}</div>`;
-    $$('#avAlbums .sr-card').forEach((c) => c.onclick = () => { const a = al[Number(c.dataset.i)]; playContext(a.uri); toast(`Playing ${a.name}`); });
+    $$('#avAlbums .sr-card').forEach((c) => { const a = al[Number(c.dataset.i)]; activatable(c, () => { playContext(a.uri); toast(`Playing ${a.name}`); }, `Play ${a.name}`); });
   } catch {}
 }
 
@@ -1203,7 +1295,11 @@ function frame() {
 
 function toggleSettings(force) {
   const s = $('#settings'); const open = force ?? s.classList.contains('hidden');
+  const was = !s.classList.contains('hidden');
   s.classList.toggle('hidden', !open); $('#btnSettingsTop').classList.toggle('on', open); document.body.classList.toggle('st-open', open);
+  $('#btnSettingsTop').setAttribute('aria-expanded', String(open));
+  if (open && !was) requestAnimationFrame(() => $('#stClose').focus({ preventScroll: true }));
+  if (!open && was && s.contains(document.activeElement)) $('#btnSettingsTop').focus({ preventScroll: true });
   if (open) api('/me/player/devices').then((r) => renderSettingsDevices(r?.devices || [])).catch(() => renderSettingsDevices([]));
 }
 
@@ -1221,6 +1317,7 @@ function bindUI() {
   $('#btnLyrics').onclick = () => toggleLyrics();
   $('#btnLyricsTop').onclick = () => toggleLyrics();
   $('#lyClose').onclick = () => toggleLyrics(false);
+  $('#searchClose').onclick = () => closePops();
   $('#searchInput').addEventListener('input', (e) => { clearTimeout(searchT); searchT = setTimeout(() => runSearch(e.target.value), 280); });
   $('#btnLogout').onclick = async () => { await window.halo.logout(); location.reload(); };
   $$('.ll-tab').forEach((b) => b.onclick = () => { llTab = b.dataset.tab; S.listTab = llTab; saveSettings(); renderList(); });
@@ -1232,7 +1329,7 @@ function bindUI() {
   // small, smooth deltas that touchpads or mouse software send while the pointer moves are ignored.
   let wheelAcc = 0, wheelAt = 0;
   $('#flowWrap').addEventListener('wheel', (e) => {
-    if (!(st.playback?.item || st.lastItem)) return;
+    if (!(st.playback?.item || st.lastItem) || !S.showFlow) return;
     e.preventDefault();
     if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // pinch / sideways
     const now = Date.now();
@@ -1244,18 +1341,23 @@ function bindUI() {
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.matches('input:not([type=range]):not([type=checkbox])');
-    if (e.key === 'Escape') { if (lyricState.open) toggleLyrics(false); else if (!$('#search').classList.contains('hidden')) closePops(); else toggleSettings(false); return; }
+    // Keys a focused control needs for itself (buttons, toggles, sliders, color wheels).
+    const activates = e.target.matches('button, [role=button], input, a, select');
+    if (activates && (e.key === ' ' || e.key === 'Enter') && !e.target.matches('#btnPlay')) return;
+    const usesArrows = e.target.matches('input, [role=slider], select');
+    if (usesArrows && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End' || e.key.startsWith('Page'))) return;
+    if (e.key === 'Escape') {
+      if (lyricState.open) toggleLyrics(false);
+      else if (!$('#search').classList.contains('hidden') || !$('#deviceMenu').classList.contains('hidden')) closePops();
+      else toggleSettings(false);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); return; }
     if (typing || $('#stage').classList.contains('hidden')) return;
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight' && e.shiftKey) nextTrack();
     else if (e.key === 'ArrowLeft' && e.shiftKey) prevTrack();
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      const dur = st.playback?.item?.duration_ms; if (!dur) return;
-      const pos = clamp(progressNow() + (e.key === 'ArrowRight' ? 10000 : -10000), 0, dur);
-      st.playback.progress_ms = pos; st.fetchedAt = Date.now(); lyricState.lineIdx = -2;
-      cmd('/me/player/seek', { method: 'PUT', query: { position_ms: Math.round(pos) } }).catch(() => {});
-    }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') seekTo(progressNow() + (e.key === 'ArrowRight' ? 10000 : -10000));
     else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(st.volume + 5, true); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setVolume(st.volume - 5, true); }
     else if (e.key.toLowerCase() === 'l') toggleLyrics();

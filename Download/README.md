@@ -38,6 +38,9 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | , | Settings |
 | M | Mute |
 | Scroll over the covers | Browse; stop on one for 2 seconds to play it |
+| Tab / Shift+Tab | Move between controls (every button, list row, cover, slider and setting works with the keyboard) |
+| ← / → on a focused cover | Browse the covers; Enter plays the centred one |
+| Esc | Close lyrics, search, the device menu or Settings |
 
 ## Building from source
 
