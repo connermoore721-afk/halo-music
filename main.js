@@ -1,6 +1,6 @@
 // Halo Music — Electron main process
 // Handles: window, Spotify OAuth (Authorization Code + PKCE via loopback), token storage/refresh, lyrics lookup.
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -194,6 +194,32 @@ ipcMain.handle('lyrics:get', async (_e, { title, artist, album, duration }) => {
   return out;
 });
 
+// ---------- Music videos (YouTube search, no API key needed) ----------
+const videoCache = new Map();
+ipcMain.handle('video:search', async (_e, { title, artist }) => {
+  const q = `${artist} ${title} official music video`;
+  if (videoCache.has(q)) return videoCache.get(q);
+  let ids = [];
+  try {
+    const r = await fetch(`https://www.youtube.com/results?${new URLSearchParams({ search_query: q, sp: 'EgIQAQ==' })}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Cookie: 'CONSENT=YES+1; SOCS=CAI'
+      }
+    });
+    const html = await r.text();
+    const seen = new Set();
+    for (const m of html.matchAll(/"videoRenderer":\{"videoId":"([\w-]{11})"/g)) {
+      if (!seen.has(m[1])) { seen.add(m[1]); ids.push(m[1]); }
+      if (ids.length >= 6) break;
+    }
+    if (!ids.length) for (const m of html.matchAll(/"videoId":"([\w-]{11})"/g)) { if (!seen.has(m[1])) { seen.add(m[1]); ids.push(m[1]); } if (ids.length >= 6) break; }
+  } catch { ids = []; }
+  videoCache.set(q, ids);
+  return ids;
+});
+
 // ---------- Window controls ----------
 ipcMain.on('win:minimize', () => win && win.minimize());
 ipcMain.on('win:maximize', () => { if (!win) return; win.isMaximized() ? win.unmaximize() : win.maximize(); });
@@ -205,6 +231,19 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-  app.whenReady().then(createWindow);
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+  app.whenReady().then(() => {
+    // YouTube refuses embedded playback (error 153) without a Referer, and pages loaded from
+    // a local file don't send one. Give the embed requests a normal web Referer.
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ['https://www.youtube-nocookie.com/*', 'https://www.youtube.com/*'] },
+      (details, cb) => {
+        const h = details.requestHeaders;
+        if (!h.Referer && !h.referer) h.Referer = 'https://halo-music.app/';
+        cb({ requestHeaders: h });
+      }
+    );
+    createWindow();
+  });
   app.on('window-all-closed', () => app.quit());
 }

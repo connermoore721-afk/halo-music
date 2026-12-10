@@ -19,7 +19,7 @@ const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70
 };
 let S = { ...DEFAULTS };
 
@@ -38,6 +38,7 @@ function applySettings() {
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
   document.documentElement.style.setProperty('--blur', `${S.blur}px`);
+  document.documentElement.style.setProperty('--video-bright', (S.videoBright / 100).toFixed(2));
   document.documentElement.style.setProperty('--glass-a', (S.glass / 100).toFixed(2));
   $('#wheels').classList.toggle('disabled', S.artColors && !!artPalette);
   $$('[data-set]').forEach((el) => {
@@ -64,6 +65,7 @@ function bindSettings() {
       S[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
       applySettings(); saveSettings();
       if (k === 'showFlow' || k === 'showList') renderAll();
+      if (k === 'musicVideo') { if (S.musicVideo) loadVideo(st.playback?.item); else stopVideo(); }
     });
   });
   $$('[data-seg]').forEach((seg) => seg.addEventListener('click', (e) => {
@@ -213,6 +215,7 @@ const st = {
   playlists: null,
   liked: false,
   volume: 50,
+  volSetAt: 0,
   lastVolume: 50,
   seeking: false,
   volDragging: false,
@@ -244,11 +247,20 @@ function onPlayback() {
   $('#icoPlay').innerHTML = p?.is_playing ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M8 5.5v13l11-6.5z"/>';
   $('#btnShuffle').classList.toggle('active', !!p?.shuffle_state);
   const rep = $('#btnRepeat'); rep.classList.toggle('active', p?.repeat_state && p.repeat_state !== 'off'); rep.classList.toggle('one', p?.repeat_state === 'track');
-  if (p?.device && !st.volDragging && p.device.volume_percent != null) { st.volume = p.device.volume_percent; drawVolume(); }
+  if (p?.device && !st.volDragging && Date.now() - st.volSetAt > 2500) {
+    const v = p.device.volume_percent, known = S.deviceVolumes?.[p.device.id];
+    // Some devices (often the Windows desktop app) report 0 or nothing even while playing at
+    // a normal volume. In that case show the level last set from Halo for this device.
+    if (v != null && v > 0) st.volume = v;
+    else if (known != null) st.volume = known;
+    else if (v != null) st.volume = v;
+    drawVolume();
+  }
 
   const id = item ? (item.id || item.uri) : null;
   if (id !== st.trackId) { st.trackId = id; onTrackChange(item); }
   $('#tDur').textContent = fmt(item?.duration_ms || 0);
+  syncVideo();
 
   // "Start songs at 0:15"
   if (S.skipIntro && item && p.is_playing && !st.introApplied.has(id) && item.duration_ms > 60000) {
@@ -278,6 +290,7 @@ async function onTrackChange(item) {
   await Promise.all([loadQueue(), loadRecent()]);
   renderAll();
   loadLyrics(item);
+  loadVideo(item);
 }
 
 let bdFlip = false;
@@ -496,7 +509,9 @@ function bindPlayer() {
 }
 let volT; const volDebounced = () => { clearTimeout(volT); volT = setTimeout(() => setVolume(st.volume, true), 160); };
 async function setVolume(v, quiet) {
-  st.volume = clamp(Math.round(v), 0, 100); drawVolume();
+  st.volume = clamp(Math.round(v), 0, 100); drawVolume(); st.volSetAt = Date.now();
+  const devId = st.playback?.device?.id;
+  if (devId) { S.deviceVolumes = { ...(S.deviceVolumes || {}), [devId]: st.volume }; clearTimeout(setVolume.t); setVolume.t = setTimeout(saveSettings, 800); }
   try { await cmd('/me/player/volume', { method: 'PUT', query: { volume_percent: st.volume } }); }
   catch (e) { if (!quiet && e.status === 403) toast('This device does not allow volume control.'); }
 }
@@ -747,6 +762,73 @@ async function openArtist(artist, backQuery) {
       <div class="t">${esc(a.name)}</div><div class="a">${esc((a.release_date || '').slice(0, 4))} · ${esc(a.album_type === 'single' ? 'Single' : 'Album')}</div></div>`).join('')}</div>`;
     $$('#avAlbums .sr-card').forEach((c) => c.onclick = () => { const a = al[Number(c.dataset.i)]; playContext(a.uri); toast(`Playing ${a.name}`); });
   } catch {}
+}
+
+// ---------------------------------------------------------------- music video background
+// Plays the song's YouTube video muted behind the UI and keeps it in step with Spotify.
+const vid = { ids: [], idx: 0, forId: null, playing: false, time: 0, timeAt: 0, timer: null, lastPlay: null };
+const ytFrame = () => $('#ytFrame');
+function ytCmd(func, args = []) {
+  const w = ytFrame()?.contentWindow; if (!w) return;
+  w.postMessage(JSON.stringify({ event: 'command', func, args, id: 1, channel: 'widget' }), '*');
+}
+function stopVideo() {
+  clearTimeout(vid.timer); vid.forId = null; vid.ids = []; vid.playing = false;
+  document.body.classList.remove('video-on');
+  const f = ytFrame(); if (f && f.src) f.removeAttribute('src');
+}
+async function loadVideo(item) {
+  stopVideo();
+  if (!S.musicVideo || !item || item.type !== 'track') return;
+  const forId = item.id; vid.forId = forId;
+  const ids = await window.halo.searchVideo({ title: item.name.replace(/\s*[([](feat|with|ft)\.?[^)\]]*[)\]]/gi, ''), artist: item.artists?.[0]?.name || '' }).catch(() => []);
+  if (vid.forId !== forId || !ids?.length) return;
+  vid.ids = ids; vid.idx = 0; tryVideo();
+}
+function tryVideo() {
+  clearTimeout(vid.timer);
+  const id = vid.ids[vid.idx];
+  if (!id) { document.body.classList.remove('video-on'); return; } // nothing embeddable: keep the artwork background
+  vid.playing = false; document.body.classList.remove('video-on');
+  const start = Math.floor(progressNow() / 1000);
+  const f = ytFrame();
+  f.onload = () => { // ask the player to send us state and errors
+    f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+    ytCmd('mute');
+  };
+  f.src = `https://www.youtube-nocookie.com/embed/${id}?` + new URLSearchParams({
+    autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, rel: 0, playsinline: 1,
+    modestbranding: 1, enablejsapi: 1, loop: 1, playlist: id, start
+  });
+  // If it never starts (blocked, removed, region-locked), move on to the next result.
+  vid.timer = setTimeout(() => { if (!vid.playing) nextVideo(); }, 9000);
+}
+function nextVideo() { vid.idx++; tryVideo(); }
+window.addEventListener('message', (e) => {
+  if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin || 'http://x').hostname)) return;
+  let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+  if (!d) return;
+  if (d.event === 'onError') return nextVideo(); // 101/150: owner blocks embedding, 100: removed
+  if (d.event === 'infoDelivery' || d.event === 'initialDelivery' || d.event === 'onStateChange') {
+    const info = d.info ?? {}; const state = typeof info === 'number' ? info : info.playerState;
+    if (typeof info === 'object' && typeof info.currentTime === 'number') { vid.time = info.currentTime; vid.timeAt = Date.now(); }
+    if (state === 1 && !vid.playing) {
+      vid.playing = true; clearTimeout(vid.timer);
+      document.body.classList.add('video-on');
+      vid.lastPlay = null; syncVideo(true);
+    }
+  }
+});
+function syncVideo(force) {
+  if (!vid.playing || !st.playback?.item) return;
+  const playing = !!st.playback.is_playing;
+  if (playing !== vid.lastPlay) { ytCmd(playing ? 'playVideo' : 'pauseVideo'); vid.lastPlay = playing; }
+  // Re-align when the video drifts more than 2.5s from the song (seeks, skips, buffering).
+  const want = progressNow() / 1000;
+  const have = vid.time + (playing ? (Date.now() - vid.timeAt) / 1000 : 0);
+  if (force || (vid.timeAt && Math.abs(have - want) > 2.5 && Date.now() - (vid.seekAt || 0) > 4000)) {
+    ytCmd('seekTo', [want, true]); vid.time = want; vid.timeAt = vid.seekAt = Date.now();
+  }
 }
 
 // ---------------------------------------------------------------- misc UI

@@ -520,3 +520,16 @@ body.st-open #search { width: min(1120px, calc(100vw - 400px)); margin-left: cal
 body.st-open #ambientLyric { opacity: 0; }
 .wheels.disabled { opacity: .6; }
 .wheel { background: radial-gradient(circle, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 62%), conic-gradient(from 90deg, #f00, #f0f, #00f, #0ff, #0f0, #ff0, #f00); }
+
+/* Music video background */
+#bdVideo { position: absolute; inset: 0; overflow: hidden; opacity: 0; transition: opacity 1.2s var(--ease); pointer-events: none; }
+#bdVideo iframe {
+  position: absolute; left: 50%; top: 50%; border: 0; pointer-events: none;
+  /* cover the window at 16:9, slightly oversized to hide YouTube's edges */
+  width: max(100vw, 177.78vh); height: max(56.25vw, 100vh); transform: translate(-50%, -50%) scale(1.18);
+  filter: brightness(var(--video-bright, .7)) saturate(1.1);
+}
+body.video-on #bdVideo { opacity: 1; }
+body.video-on .bd-art { opacity: 0 !important; }
+body.video-on .bd-glow { opacity: .18; }
+body.video-on .bd-vignette { background: radial-gradient(ellipse at 50% 45%, transparent 35%, rgba(0, 0, 0, .6)), linear-gradient(180deg, rgba(0,0,0,.25), transparent 30%, transparent 70%, rgba(0,0,0,.35)); }
