@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('halo', {
   lyrics: (q) => ipcRenderer.invoke('lyrics:get', q),
   searchVideo: (q) => ipcRenderer.invoke('video:search', q),
   videoFrames: (id) => ipcRenderer.invoke('video:frames', id),
+  audioSource: () => ipcRenderer.invoke('audio:source'),
   launchSpotify: () => ipcRenderer.invoke('spotify:launch'),
   minimize: () => ipcRenderer.send('win:minimize'),
   maximize: () => ipcRenderer.send('win:maximize'),

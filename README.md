@@ -30,7 +30,7 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | --- | --- |
 | Space | Play / pause |
 | Shift + ← / → | Previous / next track |
-| ← / → | Seek 10 seconds |
+| ← / → (or the ⟲10 / 10⟳ buttons) | Seek 10 seconds |
 | ↑ / ↓ | Volume |
 | Ctrl+K, `/`, or just start typing | Search |
 | L | Lyrics |
@@ -43,9 +43,9 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | ← / → on a focused cover | Browse the covers; Enter plays the centred one |
 | Esc | Close lyrics, search, the device menu or Settings |
 
-**Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics show up exactly when they are sung.
+**Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics show up exactly when they are sung, and words follow the song's own pace: fast lines run fast, slow held lines wait (word-timed lyrics are used exactly when available).
 
-**Glowing border**: a thick wave of light rolls around the window edge while music plays, in the music video's colours (or the artwork's). Turn it off, or stop it following the video, in Settings → Display.
+**Glowing border**: a thick wave of light rolls around the window edge while music plays, in the music video's colours (or the artwork's). It pulses on the beat: Halo listens to your PC's sound output to find the bass hits (nothing is recorded or sent anywhere; turn off **Border pulses to the beat** to stop it). Turn it off, or stop it following the video, in Settings → Display.
 
 **Now-playing view**: 3 seconds after you stop scrolling while a song plays, only the playing cover stays, on the left, and the lyrics fill the right side. Scroll to bring the whole cover flow back.
 

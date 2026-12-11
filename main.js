@@ -237,6 +237,11 @@ ipcMain.handle('video:search', async (_e, { title, artist }) => {
 // ---------- Fallback: start the Spotify app hidden in the background ----------
 // Still frames from a music video (start, 25%, 50%, 75%), as data URLs so the window can read
 // their colors for the glowing border.
+// The screen id the beat-reactive border listens through (Windows system-audio loopback).
+// Nothing is recorded or sent anywhere: the renderer only reads the bass level live.
+ipcMain.handle('audio:source', async () => {
+  try { const s = await electron.desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }); return s[0]?.id || null; } catch { return null; }
+});
 ipcMain.handle('video:frames', async (_e, id) => {
   if (!/^[\w-]{6,20}$/.test(id || '')) return [];
   const one = async (n) => {

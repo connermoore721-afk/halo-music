@@ -1122,7 +1122,7 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 .kx-shot { text-shadow: .045em .05em 0 rgba(10, 14, 40, .22); }
 .kx-shot:not(.out) .kx-line { animation: kxShotIn .65s var(--ease) backwards; }
 @keyframes kxShotIn { from { opacity: 0; scale: 1.18; filter: blur(12px); } }
-.kx-shot.out .kx-line { filter: blur(16px); }
+.kx-shot.out .kx-line { filter: blur(16px); transition: transform .45s var(--ease), opacity .35s var(--ease), filter .35s; }
 .kw { filter: blur(5px); transition: opacity .25s, transform .5s var(--spring), color .3s, filter .35s var(--ease); }
 .kw.on { filter: none; }
 .kx-shot:not(.cam-band) .kw.on b { animation: kxLetterIn .5s var(--spring) calc(var(--k, 0) * 26ms) backwards; }

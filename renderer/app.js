@@ -32,7 +32,7 @@ const DEFAULTS = {
   skipIntro: false, light: false, artColors: true, colorCount: '3',
   primary: '#8b5cf6', secondary: '#22d3ee', tertiary: '#f472b6',
   showClock: true, clock24: false, showFlow: true, showList: true, artWallpaper: true,
-  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent', edgeGlow: true, edgeVideoColors: true
+  blur: 70, glass: 10, lyricStyle: 'word', lyricFont: 'serif', ambientLyrics: true, musicVideo: true, videoBright: 70, builtinPlayer: true, coverSize: 100, listTab: 'recent', edgeGlow: true, edgeVideoColors: true, edgeBeat: true
 };
 let S = { ...DEFAULTS };
 
@@ -48,6 +48,7 @@ function applySettings() {
   b.classList.toggle('ly-sans', S.lyricFont === 'sans');
   b.classList.toggle('no-ambient', !S.ambientLyrics);
   b.classList.toggle('no-edge', !S.edgeGlow); edgeWave.start();
+  if (S.edgeGlow && S.edgeBeat) beat.start(); else beat.stop();
   syncLyricMode();
   b.classList.remove('colors-1', 'colors-2', 'colors-3');
   b.classList.add(`colors-${S.colorCount}`);
@@ -65,7 +66,7 @@ function applySettings() {
     b2.classList.toggle('on', on); b2.setAttribute('aria-pressed', String(on));
   }));
   // Options that only matter while another one is on are shown as unavailable (not hidden).
-  const dep = { edgeVideoColors: S.edgeGlow && S.musicVideo, clock24: S.showClock, coverSize: S.showFlow, videoBright: S.musicVideo, blur: S.artWallpaper };
+  const dep = { edgeVideoColors: S.edgeGlow && S.musicVideo, edgeBeat: S.edgeGlow, clock24: S.showClock, coverSize: S.showFlow, videoBright: S.musicVideo, blur: S.artWallpaper };
   Object.entries(dep).forEach(([k, on]) => {
     const el = $(`[data-set="${k}"]`); if (!el) return;
     el.disabled = !on; el.closest('.st-row')?.classList.toggle('off', !on);
@@ -410,7 +411,23 @@ async function poll() {
     if (p?.idle && !st.playback?.idle && st.playback?.is_playing && !st.lastWasBuiltin && Date.now() - (st.userActAt || 0) > 3000) toast('Spotify stopped (the app was closed). Press play to carry on.');
     if (p && !p.idle) st.lastWasBuiltin = !!(builtin.deviceId && p.device?.id === builtin.deviceId);
     // Spotify measured the position somewhere during the request: use the middle of it, not the end.
-    st.playback = p; st.fetchedAt = p && !p.idle ? Math.round((askedAt + Date.now()) / 2) : Date.now();
+    let at = p && !p.idle ? Math.round((askedAt + Date.now()) / 2) : Date.now();
+    const same = p?.item && st.playback?.item && (p.item.id || p.item.uri) === (st.playback.item.id || st.playback.item.uri);
+    if (same && p.is_playing && st.playback.is_playing && !p.idle) {
+      // Playing in Halo: the player itself knows the exact position, the web API can lag behind.
+      if (p.device?.id && p.device.id === builtin.deviceId && builtin.player) {
+        const bs = await builtin.player.getCurrentState().catch(() => null);
+        if (bs && !bs.paused) { p.progress_ms = bs.position; at = Date.now(); }
+      } else {
+        // Spotify sometimes answers with a stale position, a little behind. One such answer is
+        // ignored (that's what made lyrics lag now and then); if the next one agrees, it's real.
+        const was = progressNow(), now = p.progress_ms + (Date.now() - at);
+        const behind = was - now;
+        if (behind > 200 && behind < 2500 && !st.staleOnce) { st.staleOnce = true; p.progress_ms = was; at = Date.now(); }
+        else st.staleOnce = false;
+      }
+    } else st.staleOnce = false;
+    st.playback = p; st.fetchedAt = at;
     if (p?.item) st.lastItem = p.item;
     if (p?.device?.id && !p.idle) rememberDevice(p.device.id);
     onPlayback();
@@ -892,6 +909,18 @@ function disableBuiltin(why) {
   toast(PLAY_IN_HALO_BLOCKED, 9000);
 }
 
+// While Halo itself is playing, check the exact position every second, so lyrics and the
+// music video stay on the beat even when the audio buffers for a moment.
+setInterval(async () => {
+  if (!builtin.player || !builtin.active || !st.playback?.is_playing || document.hidden) return;
+  if (st.playback.device?.id !== builtin.deviceId) return;
+  const bs = await builtin.player.getCurrentState().catch(() => null);
+  if (!bs || bs.paused || !st.playback?.item) return;
+  const id = bs.track_window?.current_track?.id, cur = st.playback.item.id;
+  if (id && cur && id !== cur) return;
+  if (Math.abs(bs.position - progressNow()) > 120) { st.playback.progress_ms = bs.position; st.fetchedAt = Date.now(); }
+}, 1000);
+
 // The SDK reports changes instantly, so the screen updates without waiting for the next poll.
 function onBuiltinState(state) {
   if (builtin.givingUp) return;
@@ -1081,6 +1110,8 @@ function bindPlayer() {
   $('#btnPlay').onclick = togglePlay;
   $('#btnNext').onclick = nextTrack;
   $('#btnPrev').onclick = prevTrack;
+  $('#btnBack10').onclick = () => seekTo(progressNow() - 10000);
+  $('#btnFwd10').onclick = () => seekTo(progressNow() + 10000);
   $('#btnShuffle').onclick = async () => { const v = !st.playback?.shuffle_state; try { await cmd('/me/player/shuffle', { method: 'PUT', query: { state: v } }); if (st.playback) st.playback.shuffle_state = v; onPlayback(); } catch {} refreshSoon(800); };
   $('#btnRepeat').onclick = async () => {
     const order = ['off', 'context', 'track']; const next = order[(order.indexOf(st.playback?.repeat_state || 'off') + 1) % 3];
@@ -1260,7 +1291,7 @@ async function loadLyrics(item) {
   if (res?.synced) {
     lyricState.lines = res.synced.split('\n').map((ln) => {
       const m = ln.match(/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/); if (!m) return null;
-      return { t: (Number(m[1]) * 60 + Number(m[2])) * 1000, text: m[3].trim() };
+      return parseWordTags((Number(m[1]) * 60 + Number(m[2])) * 1000, m[3]);
     }).filter(Boolean);
   } else if (res?.plain) lyricState.plain = res.plain.split('\n');
   renderLyricLines();
@@ -1301,9 +1332,7 @@ function tickLyrics(ms) {
     return;
   }
   const words = line.text.split(/\s+/).filter(Boolean);
-  const end = L[i + 1] ? L[i + 1].t : line.t + 4000;
-  const span = Math.min(end - line.t, words.length * 700) * 0.92;
-  const w = clamp(Math.floor(((ms - line.t) / span) * words.length), 0, words.length - 1);
+  const w = wordAt(L, i, ms);
   const key = `${i}:${w}`;
   if (key === lyricState.wordKey) return;
   lyricState.wordKey = key;
@@ -1344,12 +1373,70 @@ function toggleLyrics(force) {
 // ---------------------------------------------------------------- extra lyric styles
 // Highlight, Pop, Page, Boxed and Messages (picked in Settings → Lyrics → Style).
 const FX_STYLES = ['highlight', 'pop', 'page', 'boxed', 'messages'];
+// --- Word timing: how long each word of a line takes ---------------------------------------
+// Some lyrics carry a time for every word ("<00:12.34>word"): those are used exactly. Otherwise
+// each word gets time in proportion to its syllables, at the pace this song is actually sung
+// (learned from its own line timings), so fast lines run fast and slow, held lines wait.
+function parseWordTags(t, raw) {
+  const tag = /<(\d+):(\d+(?:\.\d+)?)>/g;
+  if (!tag.test(raw)) return { t, text: raw.trim() };
+  const words = [], wt = []; let cur = null;
+  for (const part of raw.split(/(<\d+:\d+(?:\.\d+)?>)/)) {
+    const m = part.match(/^<(\d+):(\d+(?:\.\d+)?)>$/);
+    if (m) { cur = (Number(m[1]) * 60 + Number(m[2])) * 1000; continue; }
+    part.split(/\s+/).filter(Boolean).forEach((x, k) => { words.push(x); wt.push(k === 0 && cur != null ? cur : null); });
+    cur = null;
+  }
+  return { t, text: words.join(' '), wt };
+}
+function syllables(word) {
+  const w = word.toLowerCase().replace(/[^a-z\u00c0-\u024f\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af']/g, '');
+  const cjk = (w.match(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
+  if (cjk) return cjk;
+  if (!w) return 1;
+  let n = (w.match(/[aeiouyàáâãäåèéêëìíîïòóôõöùúûüаеёиоуыэюя]+/g) || []).length;
+  if (n > 1 && /[^aeiouy]e$/.test(w) && !/le$/.test(w)) n--; // silent e: "love", "time"
+  return Math.max(1, n);
+}
+const wordWeight = (x) => syllables(x) + (/[,.;:!?…]$/.test(x) ? 0.7 : 0); // a little breath after punctuation
+function songPace(L) {
+  if (L._pace) return L._pace;
+  const rates = [];
+  for (let k = 0; k + 1 < L.length; k++) {
+    const gap = L[k + 1].t - L[k].t, words = (L[k].text || '').split(/\s+/).filter(Boolean);
+    if (words.length < 2 || gap < 700 || gap > 9000) continue;
+    rates.push(words.reduce((a, x) => a + wordWeight(x), 0) / (gap / 1000));
+  }
+  rates.sort((a, b) => a - b);
+  // lines that fill their gap show the real pace; the faster-than-median ones are those
+  const pace = rates.length ? rates[Math.floor(rates.length * 0.7)] : 4;
+  return (L._pace = clamp(pace, 2, 9)); // syllables a second
+}
+function wordStarts(L, i) {
+  const line = L[i];
+  if (line._ws) return line._ws;
+  const words = line.text.split(/\s+/).filter(Boolean);
+  const end = L[i + 1] ? L[i + 1].t : line.t + 5000;
+  const gap = Math.max(200, end - line.t);
+  const weights = words.map(wordWeight), total = weights.reduce((a, b) => a + b, 0) || 1;
+  // how long the singing takes: this song's pace, but never past the next line
+  const sung = Math.min(gap * 0.95, Math.max(total / songPace(L) * 1000, words.length * 120));
+  let acc = 0;
+  const ws = weights.map((x) => { const s0 = (acc / total) * sung; acc += x; return s0; });
+  // exact word times from the lyrics win; fill gaps between them from the estimate
+  if (line.wt) line.wt.forEach((t, k) => { if (t != null && k < ws.length) ws[k] = Math.max(0, t - line.t); });
+  for (let k = 1; k < ws.length; k++) ws[k] = Math.max(ws[k], ws[k - 1]);
+  return (line._ws = ws);
+}
+function wordAt(L, i, ms) {
+  const ws = wordStarts(L, i), d = ms - L[i].t;
+  let w = 0; while (w + 1 < ws.length && ws[w + 1] <= d) w++;
+  return w;
+}
 function wordInLine(L, i, ms) {
   const line = L[i]; if (!line?.text) return { words: [], w: -1 };
   const words = line.text.split(/\s+/).filter(Boolean);
-  const end = L[i + 1] ? L[i + 1].t : line.t + 4000;
-  const span = Math.min(end - line.t, words.length * 700) * 0.92;
-  const at = (t) => clamp(Math.floor(((t - line.t) / span) * words.length), 0, words.length - 1);
+  const at = (t) => wordAt(L, i, t);
   // w: the word at the lyric clock (LYRIC_LEAD_MS ahead of the music; 0 = in sync).
   // hw: the word being sung right now, for highlighters; -1 until the line really starts.
   const real = ms - LYRIC_LEAD_MS;
@@ -1553,7 +1640,9 @@ const Kinetic = {
     root.dataset.layout = layout;
     // the old line leaves the way its shot ends; old sparkles go too
     const stage = root.querySelector('.kx-stage');
-    stage.querySelectorAll('.kx-shot:not(.out)').forEach((o) => { o.classList.add('out'); setTimeout(() => o.remove(), 800); });
+    // only one shot may be leaving at a time, so lines never pile up on top of each other
+    stage.querySelectorAll('.kx-shot.out').forEach((o) => o.remove());
+    stage.querySelectorAll('.kx-shot:not(.out)').forEach((o) => { o.classList.add('out'); setTimeout(() => o.remove(), 450); });
     root.querySelectorAll('.kx-deco > *:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
     // decoration for this shot
     const deco = root.querySelector('.kx-deco');
@@ -1857,6 +1946,55 @@ function videoPalette() {
 // ---------------------------------------------------------------- glowing wave border
 // A thick band of light around the window whose inner edge rolls like a wave. Colors come from the
 // music video when one is playing (and that option is on), otherwise from the artwork / your colors.
+// Beat detection for the border: listens to the PC's sound output (Windows loopback), looks
+// at the bass and fires a pulse when it jumps above its recent average. Only a live level is
+// read; nothing is recorded, stored or sent.
+const beat = (() => {
+  let stream = null, ctx = null, an = null, buf = null, starting = false, failed = false;
+  let avg = 0, pulse = 0, lastBeat = 0, lastT = 0, gap = 500;
+  async function open() {
+    const id = await halo.audioSource?.().catch(() => null);
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { mandatory: { chromeMediaSource: 'desktop' } },
+        video: { mandatory: { chromeMediaSource: 'desktop', ...(id ? { chromeMediaSourceId: id } : {}), maxWidth: 16, maxHeight: 16, maxFrameRate: 1 } }
+      });
+    } catch { return null; }
+  }
+  return {
+    get on() { return !!an; },
+    async start() {
+      if (an || starting || failed) return;
+      starting = true;
+      const ms = await open(); starting = false;
+      if (!ms || !ms.getAudioTracks().length) { ms?.getTracks().forEach((t) => t.stop()); failed = true; return; }
+      if (!(S.edgeGlow && S.edgeBeat)) { ms.getTracks().forEach((t) => t.stop()); return; }
+      ms.getVideoTracks().forEach((t) => { t.enabled = false; });
+      stream = ms; ctx = new AudioContext();
+      const src = ctx.createMediaStreamSource(new MediaStream(ms.getAudioTracks()));
+      an = ctx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.15;
+      src.connect(an); buf = new Uint8Array(an.frequencyBinCount);
+    },
+    stop() { stream?.getTracks().forEach((t) => t.stop()); ctx?.close().catch(() => {}); stream = ctx = an = null; },
+    // 0..1 pulse that jumps on each beat and fades in ~1/3 s
+    sample(now) {
+      const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
+      pulse *= Math.exp(-dt * 7);
+      if (!an) return pulse;
+      an.getByteFrequencyData(buf);
+      const hz = ctx.sampleRate / an.fftSize; // ~47 Hz a bin
+      const lo = Math.max(1, Math.round(40 / hz)), hi = Math.max(lo + 1, Math.round(160 / hz));
+      let b = 0; for (let k = lo; k <= hi; k++) b += buf[k]; b /= (hi - lo + 1) * 255;
+      avg = avg ? avg + (b - avg) * Math.min(1, dt * 2.5) : b;
+      if (b > 0.18 && b > avg * 1.18 + 0.03 && now - lastBeat > Math.max(260, gap * 0.55)) {
+        if (lastBeat && now - lastBeat < 1500) gap = gap * 0.7 + (now - lastBeat) * 0.3;
+        lastBeat = now; pulse = Math.min(1, 0.55 + (b - avg) * 3);
+      }
+      return pulse;
+    }
+  };
+})();
+
 const edgeWave = (() => {
   let raf = 0, last = 0, t = 0, kickAt = 0, cur = null;
   const SCALE = 0.35; // drawn small and stretched: cheap, and the stretch softens it nicely
@@ -1909,7 +2047,8 @@ const edgeWave = (() => {
     const want = target();
     cur = cur ? cur.map((col, i) => col.map((v, j) => v + (want[i][j] - v) * Math.min(1, dt * 3))) : want;
     const kick = Math.max(0, 1 - (now - kickAt) / 1400);
-    const e = (playing ? 1 + 0.08 * Math.sin(t * 2.6) : 0.85) + kick * 0.45;
+    const bp = S.edgeBeat && playing ? beat.sample(now) : 0;
+    const e = (playing ? (beat.on && S.edgeBeat ? 0.95 : 1 + 0.08 * Math.sin(t * 2.6)) : 0.85) + kick * 0.45 + bp * 0.55;
     const T = Math.min(W, H) * 0.12;
     ctx.clearRect(0, 0, W, H);
     // wide soft band in full color, then a thinner, hotter wave on top of it
@@ -1917,7 +2056,7 @@ const edgeWave = (() => {
     for (let s = 0; s < 4; s++) band(ctx, W, H, T, e, s, cur, 1, 0.9);
     ctx.globalCompositeOperation = document.body.classList.contains('light') ? 'source-over' : 'screen';
     ctx.filter = `blur(${Math.max(1, T * 0.1)}px)`;
-    const hot = cur.map((col) => mixW(col, 0.12 + kick * 0.35));
+    const hot = cur.map((col) => mixW(col, 0.12 + kick * 0.35 + bp * 0.3));
     for (let s = 0; s < 4; s++) band(ctx, W, H, T, e, s, hot, 0.45, 0.85);
     ctx.filter = 'none'; ctx.globalCompositeOperation = 'source-over';
   }
@@ -1996,7 +2135,12 @@ const LYRIC_LEAD_MS = 0;
 function frame() {
   if (st.playback?.item && !st.seeking) drawProgress(progressNow());
   // Lyrics follow the music exactly: each line and word shows up when it is sung.
-  const lyricMs = progressNow() + LYRIC_LEAD_MS;
+  let lyricMs = progressNow() + LYRIC_LEAD_MS;
+  // Spotify's position wobbles back a little when it re-syncs; never let the lyrics step back
+  // for that (it made lines flicker back and forth and pile up). Real seeks still go through.
+  const lc = st.lyricClock;
+  if (lc && lc.id === st.trackId && lyricMs < lc.ms && lc.ms - lyricMs < 1500 && performance.now() - lc.at < 1500) lyricMs = lc.ms;
+  else st.lyricClock = { id: st.trackId, ms: lyricMs, at: performance.now() };
   if (lyricState.open) tickLyrics(lyricMs); else if (S.ambientLyrics) tickAmbient(lyricMs);
   requestAnimationFrame(frame);
 }
