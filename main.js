@@ -216,11 +216,19 @@ ipcMain.handle('video:search', async (_e, { title, artist }) => {
     });
     const html = await r.text();
     const seen = new Set();
-    for (const m of html.matchAll(/"videoRenderer":\{"videoId":"([\w-]{11})"/g)) {
-      if (!seen.has(m[1])) { seen.add(m[1]); ids.push(m[1]); }
-      if (ids.length >= 6) break;
+    // Each result with its length and title, so the window can pick the cut that matches the song.
+    const parts = html.split('"videoRenderer":{"videoId":"').slice(1);
+    for (const part of parts) {
+      const id = part.slice(0, 11);
+      if (!/^[\w-]{11}$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      const len = /"lengthText":\{[^}]*?"simpleText":"([\d:]+)"/.exec(part.slice(0, 6000))?.[1];
+      const dur = len ? len.split(':').reduce((t, x) => t * 60 + Number(x), 0) : null;
+      const title = /"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/.exec(part.slice(0, 6000))?.[1] || '';
+      ids.push({ id, dur, title });
+      if (ids.length >= 10) break;
     }
-    if (!ids.length) for (const m of html.matchAll(/"videoId":"([\w-]{11})"/g)) { if (!seen.has(m[1])) { seen.add(m[1]); ids.push(m[1]); } if (ids.length >= 6) break; }
+    if (!ids.length) for (const m of html.matchAll(/"videoId":"([\w-]{11})"/g)) { if (!seen.has(m[1])) { seen.add(m[1]); ids.push({ id: m[1], dur: null, title: '' }); } if (ids.length >= 6) break; }
   } catch { ids = []; }
   videoCache.set(q, ids);
   return ids;

@@ -394,6 +394,7 @@ let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
   try {
+    const askedAt = Date.now();
     let p = await api('/me/player', { query: { additional_types: 'track,episode' } });
     // Just picked a song: Spotify may still report the old one for a moment. Keep the new one on screen.
     if (st.optimisticUntil > Date.now() && st.playback?.item && p?.item && (p.item.id || p.item.uri) !== (st.playback.item.id || st.playback.item.uri)) {
@@ -408,7 +409,8 @@ async function poll() {
     // The device that was playing vanished (e.g. you closed the Spotify app): say so once, calmly.
     if (p?.idle && !st.playback?.idle && st.playback?.is_playing && !st.lastWasBuiltin && Date.now() - (st.userActAt || 0) > 3000) toast('Spotify stopped (the app was closed). Press play to carry on.');
     if (p && !p.idle) st.lastWasBuiltin = !!(builtin.deviceId && p.device?.id === builtin.deviceId);
-    st.playback = p; st.fetchedAt = Date.now();
+    // Spotify measured the position somewhere during the request: use the middle of it, not the end.
+    st.playback = p; st.fetchedAt = p && !p.idle ? Math.round((askedAt + Date.now()) / 2) : Date.now();
     if (p?.item) st.lastItem = p.item;
     if (p?.device?.id && !p.idle) rememberDevice(p.device.id);
     onPlayback();
@@ -1348,7 +1350,7 @@ function wordInLine(L, i, ms) {
   const end = L[i + 1] ? L[i + 1].t : line.t + 4000;
   const span = Math.min(end - line.t, words.length * 700) * 0.92;
   const at = (t) => clamp(Math.floor(((t - line.t) / span) * words.length), 0, words.length - 1);
-  // w: read-ahead position (lines show up LYRIC_LEAD_MS early so you can sing along).
+  // w: the word at the lyric clock (LYRIC_LEAD_MS ahead of the music; 0 = in sync).
   // hw: the word being sung right now, for highlighters; -1 until the line really starts.
   const real = ms - LYRIC_LEAD_MS;
   return { words, w: at(ms), hw: real < line.t ? -1 : at(real) };
@@ -1516,10 +1518,6 @@ const KX_TONES = ['light', 'lav', 'mid', 'white', 'dark'];
 const KX_CALM_TONES = ['lav', 'mid', 'dark', 'deep']; // darker set when the clock and list sit on top
 const kxRnd = (seed) => { const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 const kxLetters = (word, style) => [...word].map((ch, k) => `<b style="--k:${k};${style ? style(k) : ''}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('');
-function kxArts() {
-  const list = [st.playback?.item, ...(st.queue || []), ...(st.recent || [])].filter(Boolean);
-  return [...new Set(list.map((t) => img(t.album?.images || t.images, 300)).filter(Boolean))];
-}
 const Kinetic = {
   mount(host) {
     host.innerHTML = `<div class="kx" data-tone="light">
@@ -1527,7 +1525,7 @@ const Kinetic = {
       <div class="kx-grid"><div class="kx-plane"></div></div>
       <div class="kx-rain">${Array.from({ length: 12 }, (_, n) => `<i style="--x:${(n * 29 + 7) % 100}%;--d:${((n * 0.37) % 1.8).toFixed(2)}s;--h:${40 + (n * 17) % 70}px"></i>`).join('')}</div>
       <div class="kx-deco"></div>
-      <div class="kx-area"><div class="kx-cards"></div><div class="kx-stage"></div></div>
+      <div class="kx-area"><div class="kx-stage"></div></div>
     </div>`;
     host._kx = { i: null, tone: -1, layout: -1 };
   },
@@ -1552,10 +1550,10 @@ const Kinetic = {
     let t = Math.floor(kxRnd(i + 7) * tones.length); if (tones[t] === root.dataset.tone) t = (t + 1) % tones.length;
     this.wipe(root, tones[t], i);
     root.dataset.layout = layout;
-    // the old line leaves the way its shot ends; old cards and sparkles go too
+    // the old line leaves the way its shot ends; old sparkles go too
     const stage = root.querySelector('.kx-stage');
     stage.querySelectorAll('.kx-shot:not(.out)').forEach((o) => { o.classList.add('out'); setTimeout(() => o.remove(), 800); });
-    root.querySelectorAll('.kx-card:not(.gone), .kx-deco > *:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
+    root.querySelectorAll('.kx-deco > *:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
     // decoration for this shot
     const deco = root.querySelector('.kx-deco');
     const spark = (n) => `<i class="kx-spark" style="left:${8 + kxRnd(i * 5 + n) * 80}%;top:${10 + kxRnd(i * 7 + n) * 70}%;--s:${0.7 + kxRnd(i + n) * 0.8};--dl:${n * 0.25}s">✦</i>`;
@@ -1594,9 +1592,7 @@ const Kinetic = {
     }
     shot.innerHTML = html;
     stage.appendChild(shot);
-    s.shot = shot; s.bk = 0; s.cards = 0;
-    // album covers flank the spinning ring, like the photo cards in the edits
-    if (layout === 'ring') { this.card(root, i, 0, 'flank-l'); this.card(root, i, 1, 'flank-r'); }
+    s.shot = shot;
   },
   wipe(root, tone, i) {
     const wipe = root.querySelector('.kx-wipe');
@@ -1606,17 +1602,6 @@ const Kinetic = {
     void wipe.offsetWidth; wipe.classList.add('go');
     clearTimeout(root._wt);
     root._wt = setTimeout(() => { root.dataset.tone = tone; wipe.className = 'kx-wipe'; }, 700);
-  },
-  card(root, i, k, mode) {
-    const arts = kxArts(), art = arts.length ? arts[(Math.max(i, 0) + k) % arts.length] : '';
-    const c = document.createElement('div');
-    c.className = `kx-card m-${mode}`;
-    c.style.setProperty('--r', `${((kxRnd(i * 11 + k) - 0.5) * 24).toFixed(1)}deg`);
-    c.style.setProperty('--x', `${(15 + kxRnd(i * 17 + k) * 55).toFixed(1)}%`);
-    c.style.setProperty('--y', `${(12 + kxRnd(i * 19 + k) * 45).toFixed(1)}%`);
-    if (art) c.style.backgroundImage = `url("${art}")`; else c.classList.add('blank');
-    root.querySelector('.kx-cards').appendChild(c);
-    return c;
   },
   reveal(root, s, hw) {
     const shot = s.shot; if (!shot) return;
@@ -1632,7 +1617,6 @@ const Kinetic = {
       if (hw === words.length - 1) setTimeout(() => shot.querySelector('.L-cursor')?.classList.add('split'), 450);
     } else if (layout === 'stack') {
       shot.querySelectorAll('.kx-srow').forEach((r) => r.classList.toggle('done', [...r.querySelectorAll('.kw')].every((x) => x.classList.contains('on'))));
-      if (hw === words.length - 1 && !s.cards++) this.card(root, s.i, 2, 'fly');
     } else if (layout === 'scatter') {
       const g = shot.querySelector('.kx-ghost');
       if (g && hw >= 0) { g.textContent = words[hw]; g.classList.remove('go'); void g.offsetWidth; g.classList.add('go'); }
@@ -1650,12 +1634,6 @@ const Kinetic = {
       const word = esc(words[hw].toUpperCase());
       wrap.insertAdjacentHTML('beforeend', `<div class="kx-bw"><span>${word}</span><span class="mir">${word}</span></div>`);
       bk.style.setProperty('--rot', `${[0, -90, 8, -12, 90][hw % 5]}deg`);
-    } else if (layout === 'grid') {
-      if (hw >= 0 && hw % 2 === 0 && s.cards <= hw / 2) {
-        s.cards = hw / 2 + 1;
-        root.querySelectorAll('.kx-card.m-zoom:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
-        this.card(root, s.i, hw, 'zoom');
-      }
     }
   }
 };
@@ -1816,16 +1794,33 @@ async function loadVideo(item) {
   stopVideo();
   if (!videoAllowed() || !item || item.type !== 'track') return;
   const forId = item.id; vid.forId = forId;
-  const ids = await window.halo.searchVideo({ title: item.name.replace(/\s*[([](feat|with|ft)\.?[^)\]]*[)\]]/gi, ''), artist: item.artists?.[0]?.name || '' }).catch(() => []);
-  if (vid.forId !== forId || !ids?.length) return;
-  vid.ids = ids; vid.idx = 0; tryVideo();
+  const found = await window.halo.searchVideo({ title: item.name.replace(/\s*[([](feat|with|ft)\.?[^)\]]*[)\]]/gi, ''), artist: item.artists?.[0]?.name || '' }).catch(() => []);
+  if (vid.forId !== forId || !found?.length) return;
+  vid.ids = rankVideos(found, (item.duration_ms || 0) / 1000); vid.idx = 0; tryVideo();
+}
+// Put the videos most likely to line up with the song first: same length as the song (the same
+// cut, no skit or intro), official music videos before other uploads, and never sped-up,
+// slowed, live or 8D versions.
+function rankVideos(found, songSec) {
+  const bad = /\b(slowed|sped ?up|speed ?up|reverb|nightcore|8d|live|concert|cover|remix|instrumental|karaoke|1 hour|loop)\b/i;
+  const list = found.map((v, k) => (typeof v === 'string' ? { id: v, dur: null, title: '' } : v)).filter((v) => !bad.test(v.title || ''))
+    .map((v, k) => {
+      const diff = v.dur && songSec ? Math.abs(v.dur - songSec) : 99;
+      const mv = /official (music )?video|\bmv\b/i.test(v.title || '');
+      // audio, lyric and visualizer uploads are mostly a still picture: only used when no real video lines up
+      const still = /\b(official )?(audio|lyrics?|lyric video|visuali[sz]er|topic)\b/i.test(v.title || '') && !mv;
+      return { ...v, score: (diff <= 3 ? 0 : diff <= 8 ? 1 : 3) * 10 + (mv ? 0 : 4) + (still ? 15 : 0) + k * 0.1 };
+    })
+    .sort((a, b) => a.score - b.score);
+  return list.map((v) => v.id);
 }
 function tryVideo() {
   clearTimeout(vid.timer);
   const id = vid.ids[vid.idx];
   if (!id) { document.body.classList.remove('video-on'); return; } // nothing embeddable: keep the artwork background
   vid.playing = false; document.body.classList.remove('video-on');
-  const start = Math.floor(progressNow() / 1000);
+  vid.rate = 1; vid.seekAt = 0; vid.timeAt = 0;
+  const start = Math.max(0, Math.floor(videoWant()));
   const f = ytFrame();
   f.onload = () => { // ask the player to send us state and errors
     f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
@@ -1936,7 +1931,7 @@ window.addEventListener('message', (e) => {
   if (d.event === 'onError') return nextVideo(); // 101/150: owner blocks embedding, 100: removed
   if (d.event === 'infoDelivery' || d.event === 'initialDelivery' || d.event === 'onStateChange') {
     const info = d.info ?? {}; const state = typeof info === 'number' ? info : info.playerState;
-    if (typeof info === 'object' && typeof info.currentTime === 'number') { vid.time = info.currentTime; vid.timeAt = Date.now(); }
+    if (typeof info === 'object' && typeof info.currentTime === 'number') { vid.time = info.currentTime; vid.timeAt = Date.now(); if (vid.playing && Date.now() - (vid.checkedAt || 0) > 700) { vid.checkedAt = Date.now(); syncVideo(); } }
     if (typeof info === 'object' && info.duration > 0) vid.duration = info.duration;
     if (state === 1 && !vid.playing) {
       vid.playing = true; clearTimeout(vid.timer);
@@ -1946,16 +1941,41 @@ window.addEventListener('message', (e) => {
     }
   }
 });
+// Keeps the muted video in step with the song. Small drift (under 1.5s) is fixed smoothly by
+// playing the video a little faster or slower; bigger jumps seek, aiming slightly ahead to cover
+// the time the video takes to buffer (learned from the last seeks). Each song can also be
+// nudged with [ and ] (Shift for bigger steps) if its video has an intro.
+function videoWant() { return progressNow() / 1000 + (S.videoOffsets?.[st.trackId] || 0); }
 function syncVideo(force) {
   if (!vid.playing || !st.playback?.item) return;
   const playing = !!st.playback.is_playing;
   if (playing !== vid.lastPlay) { ytCmd(playing ? 'playVideo' : 'pauseVideo'); vid.lastPlay = playing; }
-  // Re-align when the video drifts more than 2.5s from the song (seeks, skips, buffering).
-  const want = progressNow() / 1000;
-  const have = vid.time + (playing ? (Date.now() - vid.timeAt) / 1000 : 0);
-  if (force || (vid.timeAt && Math.abs(have - want) > 2.5 && Date.now() - (vid.seekAt || 0) > 4000)) {
-    ytCmd('seekTo', [want, true]); vid.time = want; vid.timeAt = vid.seekAt = Date.now();
+  if (!vid.timeAt && !force) return;
+  const want = videoWant();
+  const have = vid.time + (playing ? (Date.now() - vid.timeAt) / 1000 * (vid.rate || 1) : 0);
+  const err = have - want; // + video ahead, - video behind
+  const now = Date.now();
+  if (vid.seekAt && now - vid.seekAt < 2500) return; // let a seek settle first
+  if (vid.seekAt && !vid.lagMeasured && vid.timeAt > vid.seekAt + 1500) { // how late did the last seek land?
+    vid.lag = clamp((vid.lag ?? 0.4) - err * 0.6, 0, 2.5); vid.lagMeasured = true; // landed behind: aim further ahead next time
   }
+  if (force || Math.abs(err) > 1.5) {
+    const to = Math.max(0, want + (playing ? (vid.lag ?? 0.4) : 0));
+    ytCmd('seekTo', [to, true]); vid.time = to; vid.timeAt = vid.seekAt = now; vid.lagMeasured = false;
+    if (vid.rate !== 1) { ytCmd('setPlaybackRate', [1]); vid.rate = 1; }
+    return;
+  }
+  const rate = !playing || Math.abs(err) < 0.12 ? 1 : err < 0 ? 1.25 : 0.75;
+  if (rate !== (vid.rate || 1) && (rate === 1 || Math.abs(err) > 0.25)) { ytCmd('setPlaybackRate', [rate]); vid.rate = rate; }
+}
+function nudgeVideo(sec) {
+  if (!st.trackId) return;
+  S.videoOffsets = { ...(S.videoOffsets || {}) };
+  const v = Math.round(((S.videoOffsets[st.trackId] || 0) + sec) * 10) / 10;
+  if (v) S.videoOffsets[st.trackId] = clamp(v, -120, 120); else delete S.videoOffsets[st.trackId];
+  const keys = Object.keys(S.videoOffsets); if (keys.length > 300) delete S.videoOffsets[keys[0]];
+  saveSettings(); syncVideo(true);
+  toast(vid.playing ? `Video timing for this song: ${v > 0 ? '+' : ''}${v.toFixed(1)}s` : 'No music video is playing for this song');
 }
 
 // ---------------------------------------------------------------- misc UI
@@ -1969,10 +1989,10 @@ function updateClock() {
 let toastT;
 function toast(msg, ms = Math.max(2800, msg.length * 45)) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
 
-const LYRIC_LEAD_MS = 1000;
+const LYRIC_LEAD_MS = 0;
 function frame() {
   if (st.playback?.item && !st.seeking) drawProgress(progressNow());
-  // Lyrics run 1 second ahead of the music so you can read the next line before you sing it.
+  // Lyrics follow the music exactly: each line and word shows up when it is sung.
   const lyricMs = progressNow() + LYRIC_LEAD_MS;
   if (lyricState.open) tickLyrics(lyricMs); else if (S.ambientLyrics) tickAmbient(lyricMs);
   requestAnimationFrame(frame);
@@ -2040,6 +2060,8 @@ function bindUI() {
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); return; }
+    // [ and ] shift this song's music video earlier/later (Shift: bigger steps), remembered per song
+    if (!typing && ['[', ']', '{', '}'].includes(e.key)) { e.preventDefault(); nudgeVideo((e.key === ']' || e.key === '}' ? 1 : -1) * (e.shiftKey ? 2 : 0.5)); return; }
     if (typing || $('#stage').classList.contains('hidden')) return;
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight' && e.shiftKey) nextTrack();

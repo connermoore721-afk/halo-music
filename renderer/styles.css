@@ -973,7 +973,7 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 .kx-rain i { position: absolute; left: var(--x); top: -15%; width: 3px; height: var(--h); border-radius: 2px; background: var(--ink); opacity: .35; animation: rain 2s linear var(--d) infinite; }
 .kx-deco { position: absolute; inset: 0; pointer-events: none; }
 .kx-deco > * { transition: opacity .6s; }
-.kx-deco > .gone, .kx-card.gone { opacity: 0 !important; }
+.kx-deco > .gone { opacity: 0 !important; }
 .kx-spark { position: absolute; font-style: normal; color: var(--ink); font-size: calc(34px * var(--s)); opacity: .8; animation: kxSparkIn .6s var(--spring) var(--dl) both, kxSpin 5s linear infinite; }
 .kx-spark::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1.6em; height: 1.6em; margin: -.8em; border: 2px solid var(--ink); border-radius: 50%; opacity: .35; }
 @keyframes kxSparkIn { from { transform: scale(0) rotate(-180deg); } }
@@ -994,8 +994,8 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 
 /* the area the words live in (the whole screen, or the free right side in the now-playing view) */
 .kx-area { position: absolute; left: var(--area-l); right: var(--area-r); top: var(--area-t); bottom: var(--area-b); container-type: size; }
-.kx-stage, .kx-cards { position: absolute; inset: 0; }
-.kx-cards { z-index: 0; } .kx-stage { z-index: 1; } /* covers always sit behind the words */
+.kx-stage { position: absolute; inset: 0; }
+.kx-stage { z-index: 1; }
 .kx-shot { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink); }
 .kx-line { position: relative; max-width: 100%; transition: transform .8s var(--ease), opacity .7s var(--ease), filter .7s; }
 .kx-shot.out .kx-line { opacity: 0; filter: blur(8px); transform: translateX(-35cqw) skewX(-10deg); }
@@ -1108,23 +1108,27 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 .L-band .kw:not(.on), .L-band .kw:not(.on) + .sp { display: none; } /* the band re-centres as words arrive */
 @keyframes kxWave { 50% { transform: translateY(-.18em); } }
 
-/* grid: spaced caps with a wave, album covers zooming through the grid */
-.L-grid { position: absolute; left: 0; right: 0; top: 4cqh; text-align: center; }
-.kx-gwords { font-size: calc(var(--fs) * .7); letter-spacing: .3em; text-transform: uppercase; }
+/* grid: spaced caps riding a wave over a moving floor */
+.L-grid { position: absolute; left: 0; right: 0; top: 38cqh; text-align: center; }
+.kx-gwords { font-size: calc(var(--fs) * 1.05); letter-spacing: .3em; text-transform: uppercase; }
 .L-grid .kw b { transform: translateY(var(--wy)); }
 .L-grid .kw.cur { color: var(--box); }
 
-/* album covers as the "photo" cards */
-.kx-card { position: absolute; width: 34cqmin; height: 34cqmin; border-radius: 3cqmin; background: var(--box) center / cover; box-shadow: 0 2cqmin 4cqmin rgba(0, 0, 0, .3), 0 0 0 1cqmin #fff; transition: opacity .6s; }
-.kx-card.blank::after { content: "♪"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--boxink); font-size: 12cqmin; }
-.kx-card.m-fly { right: 4cqw; top: 2cqh; transform: rotate(var(--r)); animation: kxCardFly .8s var(--spring) both; }
-@keyframes kxCardFly { from { transform: translate(60cqw, -50cqh) rotate(70deg); } }
-.kx-card.m-flank-l { left: 0; top: 30cqh; transform: rotate(-12deg); animation: kxFlankL .9s var(--spring) .2s both; }
-.kx-card.m-flank-r { right: 0; top: 26cqh; transform: rotate(10deg); animation: kxFlankR .9s var(--spring) .35s both; }
-@keyframes kxFlankL { from { transform: translateX(-60cqw) rotate(-60deg); } }
-@keyframes kxFlankR { from { transform: translateX(60cqw) rotate(60deg); } }
-.kx-card.m-zoom { left: var(--x); top: calc(var(--y) + 10cqh); transform: rotate(var(--r)); animation: kxZoomCard 1s var(--ease) both; }
-@keyframes kxZoomCard { from { transform: rotate(calc(var(--r) * -3)) scale(.1); opacity: 0; } }
+/* polish, after the reference edits: every shot drifts, lines punch in out of a blur, letters
+   stretch in one after another with motion blur, the sung word kicks, and text has a hard drop shadow */
+.cam-ring { animation: kxZoom 8s ease-out both; }
+.cam-bracket { animation: kxDrift 7s ease-in-out infinite alternate; }
+.cam-grid { animation: kxZoom 9s ease-out both; }
+.kx-shot { text-shadow: .045em .05em 0 rgba(10, 14, 40, .22); }
+.kx-shot:not(.out) .kx-line { animation: kxShotIn .65s var(--ease) backwards; }
+@keyframes kxShotIn { from { opacity: 0; scale: 1.18; filter: blur(12px); } }
+.kx-shot.out .kx-line { filter: blur(16px); }
+.kw { filter: blur(5px); transition: opacity .25s, transform .5s var(--spring), color .3s, filter .35s var(--ease); }
+.kw.on { filter: none; }
+.kx-shot:not(.cam-band) .kw.on b { animation: kxLetterIn .5s var(--spring) calc(var(--k, 0) * 26ms) backwards; }
+@keyframes kxLetterIn { from { opacity: 0; translate: 0 .45em; scale: 1 1.7; filter: blur(4px); } }
+.kw.cur { animation: kxKick .4s var(--spring); }
+@keyframes kxKick { from { scale: 1.22; } }
 
 body.paused .kx *, body.paused .kx *::before, body.paused .kx *::after { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) { .kx *, .kx *::before, .kx *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }

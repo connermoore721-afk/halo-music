@@ -37,12 +37,13 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | F | Fullscreen |
 | , | Settings |
 | M | Mute |
+| [ / ] | Move this song's music video earlier / later by half a second (Shift for 2 seconds). Halo remembers it per song |
 | Scroll over the covers | Browse; stop on one for 2 seconds to play it |
 | Tab / Shift+Tab | Move between controls (every button, list row, cover, slider and setting works with the keyboard) |
 | ← / → on a focused cover | Browse the covers; Enter plays the centred one |
 | Esc | Close lyrics, search, the device menu or Settings |
 
-**Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics run 1 second ahead so you can sing along.
+**Lyric styles** (Settings → Lyrics → Style): Word, Lines, Highlight, Pop, Page, Boxed and Messages. Lyrics show up exactly when they are sung.
 
 **Glowing border**: a thick wave of light rolls around the window edge while music plays, in the music video's colours (or the artwork's). Turn it off, or stop it following the video, in Settings → Display.
 
