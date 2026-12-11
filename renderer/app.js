@@ -748,6 +748,54 @@ function focusCard(offset) {
 }
 function browseBy(d) { wakeFlow(); focusCard(st.browse + d); }
 
+// ---------------------------------------------------------------- showcase mode
+// A 30-second tour for screen recordings, on whatever song is playing: the cover flow, then
+// every lyric style beside the cover for a few seconds each, then back to how it was.
+// Ctrl+Shift+D or Settings → Lyrics → Showcase mode; Esc (or the same keys) stops it.
+const Showcase = (() => {
+  const STYLES = [['word', 'Word'], ['lines', 'Lines'], ['highlight', 'Highlight'], ['pop', 'Pop'], ['page', 'Page'], ['boxed', 'Boxed'], ['messages', 'Messages']];
+  const STEP = 3.4, LEAD = 0.8;
+  let timers = [], saved = null, tag = null;
+  const at = (sec, fn) => timers.push(setTimeout(() => { if (saved) fn(); }, sec * 1000));
+  const pickStyle = (k) => $(`[data-seg="lyricStyle"] button[data-v="${k}"]`)?.click(); // same path as clicking it in Settings
+  function label(txt) {
+    if (!tag) return;
+    tag.classList.remove('show');
+    setTimeout(() => { if (!tag) return; tag.textContent = txt; tag.classList.toggle('show', !!txt); }, 180);
+  }
+  function stop() {
+    timers.forEach(clearTimeout); timers = [];
+    tag?.remove(); tag = null;
+    document.body.classList.remove('showcase');
+    if (!saved) return;
+    const back = saved; saved = null;
+    if (S.lyricStyle !== back.lyricStyle) pickStyle(back.lyricStyle);
+    if (S.ambientLyrics !== back.ambientLyrics || S.showFlow !== back.showFlow) { S.ambientLyrics = back.ambientLyrics; S.showFlow = back.showFlow; applySettings(); saveSettings(); }
+    scheduleFocus();
+  }
+  function start() {
+    if (saved) return stop();
+    if (!st.playback?.item || !st.playback.is_playing) { toast('Play a song first, then start the showcase.'); return; }
+    toggleSettings(false); closePops(); if (lyricState.open) toggleLyrics(false);
+    saved = { lyricStyle: S.lyricStyle || 'word', ambientLyrics: S.ambientLyrics, showFlow: S.showFlow };
+    if (!S.ambientLyrics || !S.showFlow) { S.ambientLyrics = true; S.showFlow = true; applySettings(); }
+    document.body.classList.add('showcase');
+    tag = document.createElement('div'); tag.className = 'showcase-tag'; document.body.appendChild(tag);
+    // 1. the cover flow: glide a few covers along and back to the song that's playing
+    at(LEAD, () => { label('Halo Music'); focusCard(0); });
+    [[0.5, 1], [0.85, 1], [1.2, 1], [1.9, -1], [2.25, -1], [2.6, -1]].forEach(([t, d]) => at(LEAD + t, () => browseBy(d)));
+    // 2. every lyric style beside the cover
+    STYLES.forEach(([k, name], n) => at(LEAD + STEP * (n + 1), () => {
+      if (st.browse !== 0) focusCard(0);
+      pickStyle(k); label(`Lyric style · ${name}`);
+      enterFocus();
+    }));
+    at(LEAD + STEP * 8, () => label('Halo Music'));
+    at(LEAD + STEP * 8 + 2.5, stop);
+  }
+  return { start, stop, get on() { return !!saved; } };
+})();
+
 // ---------------------------------------------------------------- now-playing layout
 // While a song plays, 3 seconds after you stop scrolling the cover flow tidies up: only the
 // playing cover stays, moved to the left, and the lyrics (or the chosen lyric style) take the
@@ -1110,6 +1158,7 @@ function bindPlayer() {
   $('#btnPlay').onclick = togglePlay;
   $('#btnNext').onclick = nextTrack;
   $('#btnPrev').onclick = prevTrack;
+  $('#stShowcase').onclick = () => Showcase.start();
   $('#btnBack10').onclick = () => seekTo(progressNow() - 10000);
   $('#btnFwd10').onclick = () => seekTo(progressNow() + 10000);
   $('#btnShuffle').onclick = async () => { const v = !st.playback?.shuffle_state; try { await cmd('/me/player/shuffle', { method: 'PUT', query: { state: v } }); if (st.playback) st.playback.shuffle_state = v; onPlayback(); } catch {} refreshSoon(800); };
@@ -2205,8 +2254,10 @@ function bindUI() {
     if (activates && (e.key === ' ' || e.key === 'Enter') && !e.target.matches('#btnPlay')) return;
     const usesArrows = e.target.matches('input, [role=slider], select');
     if (usesArrows && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End' || e.key.startsWith('Page'))) return;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); Showcase.start(); return; }
     if (e.key === 'Escape') {
-      if (lyricState.open) toggleLyrics(false);
+      if (Showcase.on) Showcase.stop();
+      else if (lyricState.open) toggleLyrics(false);
       else if (!$('#search').classList.contains('hidden') || !$('#deviceMenu').classList.contains('hidden')) closePops();
       else toggleSettings(false);
       return;

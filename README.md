@@ -37,6 +37,7 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 | F | Fullscreen |
 | , | Settings |
 | M | Mute |
+| Ctrl+Shift+D | Showcase mode: a 30-second tour of every lyric style on the song you're playing, labelled at the top, for screen recordings (start one with Win + Alt + R first). Esc stops it. Also in Settings → Lyrics |
 | [ / ] | Move this song's music video earlier / later by half a second (Shift for 2 seconds). Halo remembers it per song |
 | Scroll over the covers | Browse; stop on one for 2 seconds to play it |
 | Tab / Shift+Tab | Move between controls (every button, list row, cover, slider and setting works with the keyboard) |
