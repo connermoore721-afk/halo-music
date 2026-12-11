@@ -1428,41 +1428,10 @@ const FX = {
       if (mark) { mark.classList.add('mark'); page.scrollTo({ top: Math.max(0, mark.offsetTop - page.clientHeight * 0.38), behavior: 'smooth' }); }
     }
   },
-  // Kinetic type: each line gets its own color and a shape wipes across; letters drop in one by
-  // one while a box sweeps in behind them; earlier words slide away; rain and sparkles move behind.
+  // Kinetic type, like the reference edits: every line gets its own look (see Kinetic below).
   boxed: {
-    build(box) {
-      box.innerHTML = `<div class="fx-boxed"><div class="bx-wipe"></div>
-        <div class="bx-rain">${Array.from({ length: 14 }, (_, n) => `<i style="--x:${(n * 37) % 100}%;--d:${(n % 5) * 0.37}s;--h:${30 + (n * 13) % 50}px"></i>`).join('')}</div>
-        <i class="bx-bar b1"></i><i class="bx-bar b2"></i>
-        <span class="bx-star s1">✦</span><span class="bx-star s2">✧</span><span class="bx-star s3">✦</span>
-        <div class="bx-trail"></div><div class="bx-stage"></div></div>`;
-    },
-    update(box, { i, w, words, lineChanged }) {
-      const root = $('.fx-boxed', box), stage = $('.bx-stage', box);
-      if (lineChanged) {
-        root.dataset.v = String(i % 4);
-        root.style.setProperty('--bxbg', ['color-mix(in srgb, var(--c1) 14%, #f3f5fb)', 'color-mix(in srgb, var(--c1) 38%, #e6eaf5)', '#fbfbfe', 'color-mix(in srgb, var(--c1) 55%, #22305e)'][i % 4]);
-        root.classList.toggle('dark', i % 4 === 3);
-        const wipe = $('.bx-wipe', box); wipe.className = `bx-wipe v${i % 3}`; void wipe.offsetWidth; wipe.classList.add('go');
-        $('.bx-trail', box).innerHTML = '';
-        root.style.setProperty('--r1', `${(i * 37) % 180}deg`); root.style.setProperty('--r2', `${(i * 53 + 90) % 180}deg`);
-      }
-      $$('.bx-word', stage).forEach((o) => { o.classList.add('leave'); later(() => o.remove(), 600); });
-      const word = w >= 0 ? words[w] : '• • •';
-      const el = document.createElement('div');
-      const variant = (i + Math.max(w, 0)) % 3; // box / tilted box / outlined, spaced letters
-      el.className = `bx-word v${variant}`;
-      el.style.setProperty('--rot', `${variant === 1 ? (w % 2 ? 6 : -6) : ((w % 2) ? 1.5 : -1.5)}deg`);
-      el.innerHTML = `<span class="bx-box"></span><span class="bx-letters">${[...word.toUpperCase()].map((ch, n) => `<b style="--n:${n}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('')}</span>`;
-      stage.appendChild(el);
-      // the line's earlier words sit in a trail above (rebuilt each time so a seek can't scramble it)
-      const trail = $('.bx-trail', box), want = words.slice(Math.max(0, w - 4), Math.max(w, 0));
-      const have = $$('span', trail).map((x) => x.textContent);
-      if (have.join('|') !== want.map((x) => x.toUpperCase()).join('|')) {
-        trail.innerHTML = want.map((x, n) => `<span${have.includes(x.toUpperCase()) ? ' style="animation:none"' : ''}>${esc(x.toUpperCase())}</span>`).join('');
-      }
-    }
+    build(box) { Kinetic.mount(box); },
+    update(box, ctx) { Kinetic.update(box, ctx); }
   },
   // A phone flies in and sways; the lyrics arrive as chat bubbles two words at a time.
   messages: {
@@ -1530,6 +1499,167 @@ function renderAmb(el, words, fresh) {
   el.classList.toggle('fresh', fresh);
   el.innerHTML = words.map((x, n) => `<span style="animation-delay:${Math.min(n, 14) * 45}ms">${esc(x)}</span>`).join('');
 }
+// ---------------------------------------------------------------- kinetic type (Boxed)
+// Each lyric line gets one of eight "shots" from the reference edits, and the background changes
+// with a wipe (growing circle, sweeping bar, diagonal slice, opening split) before the line is sung:
+//   cursor  - a caret types through the words, boxes slam in behind them, then the letters split
+//   stack   - words pile up in rows of different sizes while the camera tilts; the stack flies off
+//   scatter - words land all over at angles with jumbled letters; a giant blurred ghost behind
+//   ring    - the line's letters ride a spinning disc; the sung word pops in the middle
+//   ticker  - a sideways ticker of words in mixed fonts; the current one is boxed and tilted
+//   bracket - one word at a time spins in between I-beam brackets, with a mirrored reflection
+//   band    - a band slides across with waving letters, over crossing bands and a spinning star
+//   grid    - a moving 3D grid floor with album covers zooming through it
+// Words appear when they're actually sung (hw), so the look changes just before the line starts.
+const KX_LAYOUTS = ['cursor', 'stack', 'scatter', 'ring', 'ticker', 'bracket', 'band', 'grid'];
+const KX_TONES = ['light', 'lav', 'mid', 'white', 'dark'];
+const KX_CALM_TONES = ['lav', 'mid', 'dark', 'deep']; // darker set when the clock and list sit on top
+const kxRnd = (seed) => { const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
+const kxLetters = (word, style) => [...word].map((ch, k) => `<b style="--k:${k};${style ? style(k) : ''}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('');
+function kxArts() {
+  const list = [st.playback?.item, ...(st.queue || []), ...(st.recent || [])].filter(Boolean);
+  return [...new Set(list.map((t) => img(t.album?.images || t.images, 300)).filter(Boolean))];
+}
+const Kinetic = {
+  mount(host) {
+    host.innerHTML = `<div class="kx" data-tone="light">
+      <div class="kx-bg"></div><div class="kx-wipe"></div>
+      <div class="kx-grid"><div class="kx-plane"></div></div>
+      <div class="kx-rain">${Array.from({ length: 12 }, (_, n) => `<i style="--x:${(n * 29 + 7) % 100}%;--d:${((n * 0.37) % 1.8).toFixed(2)}s;--h:${40 + (n * 17) % 70}px"></i>`).join('')}</div>
+      <div class="kx-deco"></div>
+      <div class="kx-area"><div class="kx-cards"></div><div class="kx-stage"></div></div>
+    </div>`;
+    host._kx = { i: null, tone: -1, layout: -1 };
+  },
+  update(host, { L, i, hw, words, calm }) {
+    if (!host.querySelector('.kx') || !host._kx) this.mount(host);
+    const s = host._kx, root = host.querySelector('.kx');
+    if (s.i !== i) this.newLine(root, s, L, i, words, calm);
+    if (s.shown !== hw) { s.shown = hw; this.reveal(root, s, hw); }
+  },
+  newLine(root, s, L, i, words, calm) {
+    s.i = i; s.shown = -2; s.words = words;
+    // Every song walks through all eight shots in its own shuffled order, so no two lines in a
+    // row look the same and every look turns up.
+    const song = String(lyricState.forId || '');
+    if (s.song !== song) { s.song = song; let h = 7; for (const ch of song) h = (h * 31 + ch.charCodeAt(0)) % 100003; s.perm = KX_LAYOUTS.map((_, k) => k).sort((x, y) => kxRnd(h + x * 3) - kxRnd(h + y * 3)); }
+    let li = window.__kxForce ?? s.perm[((i % 8) + 8) % 8];
+    if (li === s.layout && window.__kxForce == null) li = s.perm[(((i + 1) % 8) + 8) % 8];
+    if (!words.length) li = 0;
+    s.layout = li; const layout = KX_LAYOUTS[li];
+    // new background: a different tone, brought in by a wipe
+    const tones = calm ? KX_CALM_TONES : KX_TONES;
+    let t = Math.floor(kxRnd(i + 7) * tones.length); if (tones[t] === root.dataset.tone) t = (t + 1) % tones.length;
+    this.wipe(root, tones[t], i);
+    root.dataset.layout = layout;
+    // the old line leaves the way its shot ends; old cards and sparkles go too
+    const stage = root.querySelector('.kx-stage');
+    stage.querySelectorAll('.kx-shot:not(.out)').forEach((o) => { o.classList.add('out'); setTimeout(() => o.remove(), 800); });
+    root.querySelectorAll('.kx-card:not(.gone), .kx-deco > *:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
+    // decoration for this shot
+    const deco = root.querySelector('.kx-deco');
+    const spark = (n) => `<i class="kx-spark" style="left:${8 + kxRnd(i * 5 + n) * 80}%;top:${10 + kxRnd(i * 7 + n) * 70}%;--s:${0.7 + kxRnd(i + n) * 0.8};--dl:${n * 0.25}s">✦</i>`;
+    deco.insertAdjacentHTML('beforeend', spark(1) + spark(2) + (layout === 'band' ? '<i class="kx-x a"></i><i class="kx-x b"></i><i class="kx-bigstar">✦</i>' : '')
+      + (layout === 'cursor' || layout === 'ticker' ? '<i class="kx-vbar"></i>' : ''));
+    // the shot itself
+    const chars = Math.max(6, words.join(' ').length);
+    const shot = document.createElement('div');
+    shot.className = `kx-shot cam-${layout}`;
+    shot.style.setProperty('--fs', `${Math.min(13, 150 / chars).toFixed(2)}cqw`);
+    const kw = (x, n, inner) => `<span class="kw" data-n="${n}">${inner ?? kxLetters(x)}</span>`;
+    let html = '';
+    if (!words.length) html = '<div class="kx-line L-cursor"><div class="kx-row"><span class="kw on cur">• • •</span></div></div>';
+    else if (layout === 'cursor') html = `<div class="kx-line L-cursor"><i class="kx-brk l"></i><div class="kx-row">${words.map((x, n) => kw(x, n)).join(' ')}<i class="kx-caret"></i></div><i class="kx-brk r"></i></div>`;
+    else if (layout === 'stack') {
+      const sizes = [2, 3, 2, 1, 3]; const rows = []; let k = 0, r = 0;
+      while (k < words.length) { const c = sizes[(r + i) % sizes.length]; rows.push(words.slice(k, k + c).map((x, n) => kw(x, k + n)).join(' ')); k += c; r++; }
+      html = `<div class="kx-line L-stack">${rows.map((x, n) => `<div class="kx-srow s${(n + i) % 3}">${x}<i class="u"></i></div>`).join('')}</div>`;
+    } else if (layout === 'scatter') {
+      html = `<div class="kx-line L-scatter"><div class="kx-ghost"></div>${words.map((x, n) => {
+        const y = 10 + (n + 0.5) * (72 / words.length) + (kxRnd(i * 13 + n) - 0.5) * 8, xx = 6 + kxRnd(i * 31 + n) * 52;
+        return `<span class="kw" data-n="${n}" style="left:${xx}%;top:${y}%;--r:${((kxRnd(i * 3 + n) - 0.5) * 26).toFixed(1)}deg">${kxLetters(x, (k) => `--lr:${((kxRnd(n * 7 + k + i) - 0.5) * 30).toFixed(0)}deg;--ly:${((kxRnd(n * 5 + k) - 0.5) * 0.3).toFixed(2)}em`)}</span>`;
+      }).join('')}</div>`;
+    } else if (layout === 'ring') {
+      const text = words.join(' ').toUpperCase(); const N = text.length + 3; let wi = 0;
+      const ring = [...text].map((ch, j) => { const b = `<b data-n="${wi}" style="--a:${(360 * j / N).toFixed(2)}deg">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`; if (ch === ' ') wi++; return b; }).join('');
+      html = `<div class="kx-line L-ring" style="--rf:${Math.min(6, 170 / N).toFixed(2)}cqmin"><div class="kx-disc"><div class="kx-ringtxt">${ring}</div><i class="kx-arc"></i></div><div class="kx-center"></div></div>`;
+    } else if (layout === 'ticker') {
+      html = `<div class="kx-line L-ticker"><div class="kx-track">${words.map((x, n) => `<span class="kw f${(n + i) % 3}" data-n="${n}" style="--dy:${[-0.35, 0, 0.3][(n * 2 + i) % 3]}em">${kxLetters(x)}</span>`).join('')}</div></div>`;
+    } else if (layout === 'bracket') {
+      html = '<div class="kx-line L-bracket"><div class="kx-bk"><i class="kx-ib"></i><div class="kx-bwrap"></div></div></div>';
+    } else if (layout === 'band') {
+      html = `<div class="kx-line L-band"><div class="kx-bandbar">${words.map((x, n) => kw(x, n, kxLetters(x.toUpperCase()))).join('<i class="sp"></i>')}</div></div>`;
+    } else if (layout === 'grid') {
+      html = `<div class="kx-line L-grid"><div class="kx-gwords">${words.map((x, n) => kw(x, n, kxLetters(x.toUpperCase(), (k) => `--wy:${(Math.sin(k * 1.3 + n) * 0.25).toFixed(2)}em`))).join(' ')}</div></div>`;
+    }
+    shot.innerHTML = html;
+    stage.appendChild(shot);
+    s.shot = shot; s.bk = 0; s.cards = 0;
+    // album covers flank the spinning ring, like the photo cards in the edits
+    if (layout === 'ring') { this.card(root, i, 0, 'flank-l'); this.card(root, i, 1, 'flank-r'); }
+  },
+  wipe(root, tone, i) {
+    const wipe = root.querySelector('.kx-wipe');
+    wipe.dataset.tone = tone;
+    wipe.style.setProperty('--ox', `${20 + kxRnd(i + 5) * 60}%`); wipe.style.setProperty('--oy', `${20 + kxRnd(i + 9) * 60}%`);
+    wipe.className = `kx-wipe ${['circle', 'bars', 'slice', 'split'][Math.floor(kxRnd(i + 3) * 4)]}`;
+    void wipe.offsetWidth; wipe.classList.add('go');
+    clearTimeout(root._wt);
+    root._wt = setTimeout(() => { root.dataset.tone = tone; wipe.className = 'kx-wipe'; }, 700);
+  },
+  card(root, i, k, mode) {
+    const arts = kxArts(), art = arts.length ? arts[(Math.max(i, 0) + k) % arts.length] : '';
+    const c = document.createElement('div');
+    c.className = `kx-card m-${mode}`;
+    c.style.setProperty('--r', `${((kxRnd(i * 11 + k) - 0.5) * 24).toFixed(1)}deg`);
+    c.style.setProperty('--x', `${(15 + kxRnd(i * 17 + k) * 55).toFixed(1)}%`);
+    c.style.setProperty('--y', `${(12 + kxRnd(i * 19 + k) * 45).toFixed(1)}%`);
+    if (art) c.style.backgroundImage = `url("${art}")`; else c.classList.add('blank');
+    root.querySelector('.kx-cards').appendChild(c);
+    return c;
+  },
+  reveal(root, s, hw) {
+    const shot = s.shot; if (!shot) return;
+    const layout = KX_LAYOUTS[s.layout], words = s.words;
+    shot.querySelectorAll('.kw[data-n]').forEach((el) => {
+      const n = Number(el.dataset.n);
+      el.classList.toggle('on', n <= hw); el.classList.toggle('cur', n === hw); el.classList.toggle('old', n < hw);
+    });
+    const cur = shot.querySelector(`.kw[data-n="${hw}"]`);
+    if (layout === 'cursor') {
+      const caret = shot.querySelector('.kx-caret');
+      if (caret && cur) Object.assign(caret.style, { left: `${cur.offsetLeft + cur.offsetWidth + 4}px`, top: `${cur.offsetTop}px`, height: `${cur.offsetHeight}px`, opacity: '1' });
+      if (hw === words.length - 1) setTimeout(() => shot.querySelector('.L-cursor')?.classList.add('split'), 450);
+    } else if (layout === 'stack') {
+      shot.querySelectorAll('.kx-srow').forEach((r) => r.classList.toggle('done', [...r.querySelectorAll('.kw')].every((x) => x.classList.contains('on'))));
+      if (hw === words.length - 1 && !s.cards++) this.card(root, s.i, 2, 'fly');
+    } else if (layout === 'scatter') {
+      const g = shot.querySelector('.kx-ghost');
+      if (g && hw >= 0) { g.textContent = words[hw]; g.classList.remove('go'); void g.offsetWidth; g.classList.add('go'); }
+    } else if (layout === 'ring') {
+      shot.querySelectorAll('.kx-ringtxt b').forEach((b) => b.classList.toggle('lit', Number(b.dataset.n) <= hw));
+      const c = shot.querySelector('.kx-center');
+      if (c && hw >= 0) c.innerHTML = `<span class="kx-pop">${esc(words[hw])}</span>`;
+    } else if (layout === 'ticker') {
+      const track = shot.querySelector('.kx-track'), line = shot.querySelector('.L-ticker');
+      if (track && cur) track.style.transform = `translateX(${(line.offsetWidth * 0.58 - (cur.offsetLeft + cur.offsetWidth / 2)).toFixed(0)}px)`;
+    } else if (layout === 'bracket') {
+      const wrap = shot.querySelector('.kx-bwrap'), bk = shot.querySelector('.kx-bk');
+      if (!wrap || hw < 0) return;
+      wrap.querySelectorAll('.kx-bw:not(.out)').forEach((o) => { o.classList.add('out'); setTimeout(() => o.remove(), 600); });
+      const word = esc(words[hw].toUpperCase());
+      wrap.insertAdjacentHTML('beforeend', `<div class="kx-bw"><span>${word}</span><span class="mir">${word}</span></div>`);
+      bk.style.setProperty('--rot', `${[0, -90, 8, -12, 90][hw % 5]}deg`);
+    } else if (layout === 'grid') {
+      if (hw >= 0 && hw % 2 === 0 && s.cards <= hw / 2) {
+        s.cards = hw / 2 + 1;
+        root.querySelectorAll('.kx-card.m-zoom:not(.gone)').forEach((o) => { o.classList.add('gone'); setTimeout(() => o.remove(), 700); });
+        this.card(root, s.i, hw, 'zoom');
+      }
+    }
+  }
+};
+
 // Small versions of the full-screen styles, shown beside the cover.
 const SCENES = {
   messages: {
@@ -1584,16 +1714,8 @@ const SCENES = {
     }
   },
   boxed: {
-    html: `<div class="amb-scene sc-card"><div class="sc-rain">${'<i></i>'.repeat(7)}</div><span class="sc-star">✦</span><div class="sc-trail"></div><div class="sc-word"></div></div>`,
-    update(root, { i, w, words, lineChanged }) {
-      if (lineChanged) {
-        root.dataset.v = String(Math.max(i, 0) % 4);
-        root.classList.remove('wipe'); void root.offsetWidth; root.classList.add('wipe');
-      }
-      $('.sc-trail', root).textContent = words.slice(Math.max(0, w - 3), Math.max(w, 0)).join(' ').toUpperCase();
-      const word = w >= 0 ? words[w] : '• • •';
-      $('.sc-word', root).innerHTML = `<b class="v${(Math.max(i, 0) + Math.max(w, 0)) % 3}" style="--rot:${w % 2 ? 4 : -4}deg"><s></s><em>${[...word.toUpperCase()].map((ch, n) => `<u style="--n:${n}">${ch === ' ' ? '&nbsp;' : esc(ch)}</u>`).join('')}</em></b>`;
-    }
+    html: '<div class="amb-scene kx-host"></div>',
+    update(root, ctx) { Kinetic.update(root, { ...ctx, calm: true }); }
   },
   pop: {
     html: '<div class="amb-scene sc-pop"><i class="sc-blob a"></i><i class="sc-blob b"></i><div class="sc-words"></div></div>',
