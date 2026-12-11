@@ -31,6 +31,8 @@
   --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", -apple-system, system-ui, sans-serif;
   --font-clock: "Bahnschrift", "DIN Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
   --font-serif: "Georgia", "Times New Roman", serif;
+  --font-round: "Arial Rounded MT Bold", "Nunito", "Varela Round", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --font-cond: "Bahnschrift Condensed", "Bahnschrift", "Oswald", "Arial Narrow", "Segoe UI", sans-serif;
 }
 
 body.light {
@@ -755,7 +757,7 @@ body.ly-fx .ly-word-stage, body.ly-fx .ly-lines { display: none !important; }
 .ly-dust { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .ly-dust i { position: absolute; left: var(--x); top: var(--y); width: 1.5px; height: var(--l); border-radius: 2px; background: linear-gradient(180deg, transparent, rgba(255, 255, 255, .55)); opacity: 0; transform: rotate(18deg); animation: dust var(--t) linear var(--d) infinite; }
 @keyframes dust { 0% { opacity: 0; translate: 0 -6vh; } 20% { opacity: .7; } 100% { opacity: 0; translate: -6vw 22vh; } }
-body.ly-fx-page .ly-dust, body.ly-fx-boxed .ly-dust, body.ly-fx-messages .ly-dust { display: none; }
+body.ly-fx-page .ly-dust, body.ly-fx-boxed .ly-dust, body.ly-fx-highlight .ly-dust, body.ly-fx-messages .ly-dust { display: none; }
 body.paused .ly-dust i, body.paused .pop-blob, body.paused .bx-rain i { animation-play-state: paused; }
 .ly-note { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); font-size: 13px; padding: 8px 14px; border-radius: 12px; background: rgba(0, 0, 0, .35); color: #fff; z-index: 3; }
 
@@ -820,7 +822,7 @@ body.ly-fx-page .ly-meta, body.ly-fx-page .ly-close { color: #14141a; }
 /* ---------- Messages (phone) ---------- */
 body.ly-fx-messages #lyrics { background: #f3f4f9; }
 body.ly-fx-messages .ly-glow { display: none; }
-.fx-msg { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; background: repeating-linear-gradient(115deg, color-mix(in srgb, var(--c1) 30%, #e8ebf4) 0 70px, #f6f7fb 70px 140px); animation: stripes 6s linear infinite; }
+.fx-msg { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; --stripe: color-mix(in srgb, var(--c1) 22%, #8d9fcc); background: repeating-linear-gradient(var(--sa), var(--stripe) 0 64px, #f7f8fc 64px 128px); animation: msgStripes 9s ease-in-out infinite alternate; }
 @keyframes stripes { to { background-position: 154.47px 0; } }
 .fx-phone { width: min(360px, 78vw); height: min(74vh, 700px); border-radius: 48px; background: #fff; border: 8px solid #1c2a5c; box-shadow: 18px 26px 0 rgba(28, 42, 92, .18), 0 40px 90px -20px rgba(20, 30, 70, .55); display: flex; flex-direction: column; padding: 14px 14px 16px; position: relative; animation: phoneIn 1s var(--spring) both, sway 14s ease-in-out 1s infinite alternate; }
 @keyframes phoneIn { from { transform: translateY(70vh) rotate(25deg) scale(.6); } }
@@ -929,8 +931,6 @@ body.np-focus .sc-panel-messages { background: repeating-linear-gradient(115deg,
 @keyframes scStripes { to { background-position: 110.34px 0; } }
 body.np-focus .sc-panel-page { background: radial-gradient(circle at 30% 20%, #eef1f8, #cfd6e6); }
 body.np-focus .sc-panel-boxed { background: color-mix(in srgb, var(--c1) 25%, #1b2550); }
-body.np-focus .sc-panel-highlight { background: rgba(8, 8, 14, .45); backdrop-filter: blur(24px); border: 1px solid rgba(255, 255, 255, .1); }
-body.np-focus .sc-panel-highlight .sc-karaoke { background: none; border: 0; box-shadow: none; backdrop-filter: none; }
 body.np-focus .sc-panel-pop { background: radial-gradient(circle at 20% 80%, color-mix(in srgb, var(--c1) 55%, transparent), transparent 60%), radial-gradient(circle at 85% 20%, color-mix(in srgb, var(--c3) 50%, transparent), transparent 55%), rgba(10, 8, 20, .55); }
 body.np-focus .sc-panel .sc-phone { box-shadow: 10px 14px 0 rgba(28, 42, 92, .2), 0 20px 40px -16px rgba(0, 0, 0, .4); }
 /* the music video goes away with the other lyric styles; keep the room tidy while browsing */
@@ -1134,14 +1134,70 @@ body.paused .kx *, body.paused .kx *::before, body.paused .kx *::after { animati
 @media (prefers-reduced-motion: reduce) { .kx *, .kx *::before, .kx *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
 
 /* full-screen lyrics in Boxed: readable track info on any background */
-body.ly-fx-boxed #lyrics .ly-glow, body.ly-fx-boxed .ly-dust { display: none; }
-body.ly-fx-boxed .ly-meta, body.ly-fx-boxed .ly-close { color: #fff; background: rgba(18, 22, 48, .55); backdrop-filter: blur(10px); border-radius: 14px; padding: 6px 12px 6px 6px; z-index: 5; }
+body.ly-fx-boxed #lyrics .ly-glow, body.ly-fx-boxed .ly-dust, body.ly-fx-highlight #lyrics .ly-glow { display: none; }
+body.ly-fx-boxed .ly-meta, body.ly-fx-boxed .ly-close, body.ly-fx-highlight .ly-meta, body.ly-fx-highlight .ly-close { color: #fff; background: rgba(18, 22, 48, .55); backdrop-filter: blur(10px); border-radius: 14px; padding: 6px 12px 6px 6px; z-index: 5; }
 
 /* Boxed in the now-playing view: its world fills the whole window behind everything, and the
    words stay in the open area right of the cover, where nothing covers them */
-body.np-focus #ambientLyric[data-scene="boxed"] { left: 0; right: 0; top: 0; bottom: 0; z-index: -1; max-width: none; transform: none; }
-body.np-focus .sc-panel-boxed { border-radius: 0; box-shadow: none; background: none; animation: fadeIn .8s var(--ease) both; }
+body.np-focus #ambientLyric[data-scene="boxed"], body.np-focus #ambientLyric[data-scene="highlight"] { left: 0; right: 0; top: 0; bottom: 0; z-index: -1; max-width: none; transform: none; }
+body.np-focus .sc-panel-boxed, body.np-focus .sc-panel-highlight { border-radius: 0; box-shadow: none; background: none; animation: fadeIn .8s var(--ease) both; }
 @keyframes fadeIn { from { opacity: 0; } }
-body.np-focus .sc-panel-boxed .sc-fit, body.np-focus .sc-panel-boxed .kx-host { position: absolute; inset: 0; width: auto; height: auto; display: block; transform: none !important; }
-body.np-focus .sc-panel-boxed .kx { --area-l: var(--np-left); --area-r: 28px; --area-t: var(--np-top); --area-b: var(--np-bottom); }
+body.np-focus .sc-panel-boxed .sc-fit, body.np-focus .sc-panel-boxed .kx-host, body.np-focus .sc-panel-highlight .sc-fit, body.np-focus .sc-panel-highlight .kx-host { position: absolute; inset: 0; width: auto; height: auto; display: block; transform: none !important; }
+body.np-focus .sc-panel-boxed .kx, body.np-focus .sc-panel-highlight .kx { --area-l: var(--np-left); --area-r: 28px; --area-t: var(--np-top); --area-b: var(--np-bottom); }
 @keyframes rain { to { transform: translateY(125vh); } }
+
+/* Messages, after its reference clip: blue and white stripes that swing from diagonal to
+   upright, a camera that tilts and pushes in on the newest bubbles, filled bubbles in a
+   condensed face stacking up from the bottom left */
+@property --sa { syntax: "<angle>"; inherits: false; initial-value: 135deg; }
+@keyframes msgStripes { 0% { --sa: 135deg; background-position: 0 0; } 55% { --sa: 112deg; } 100% { --sa: 90deg; background-position: 256px 0; } }
+.fx-phone { animation: phoneIn 1s var(--spring) both, phoneCam 11s ease-in-out 1s infinite alternate; }
+@keyframes phoneCam {
+  0% { transform: rotate(-6deg) scale(.92); }
+  25% { transform: rotate(5deg) scale(1.02) translateY(-1%); }
+  50% { transform: rotate(13deg) scale(1.45) translate(9%, -16%); }
+  75% { transform: rotate(-9deg) scale(1.3) translate(6%, -12%); }
+  100% { transform: rotate(-2deg) scale(.98); }
+}
+.fx-phone.bump { animation: phoneIn 1s var(--spring) both, phoneCam 11s ease-in-out 1s infinite alternate; }
+.fx-phone.bump .ph-chat { animation: bump .35s var(--spring); }
+.bubble, .bubble.me { align-self: flex-start; position: relative; font-family: var(--font-cond); font-stretch: condensed; font-weight: 700; text-transform: uppercase; letter-spacing: .01em;
+  color: #1c2a5c; background: color-mix(in srgb, var(--c1) 18%, #8ea2d8); border: 0; border-radius: 16px; padding: 6px 14px 7px; box-shadow: inset 0 -2px 0 rgba(28, 42, 92, .18); }
+.bubble.me { background: color-mix(in srgb, var(--c1) 18%, #a9b8e2); }
+.bubble::before { content: ""; position: absolute; left: -4px; bottom: 2px; width: 12px; height: 12px; background: inherit; border-radius: 0 0 0 10px; clip-path: polygon(0 100%, 100% 0, 100% 100%); }
+.bubble.new, .bubble.me.new { transform-origin: bottom left; animation: msgBubble .5s var(--spring) both; }
+@keyframes msgBubble { from { opacity: 0; transform: translateY(16px) scale(.6); filter: blur(4px); } }
+.bubble.typing i { background: #1c2a5c; }
+.ph-input { font-family: var(--font-cond); }
+.sc-phone { animation: phoneIn .9s var(--spring) both, phoneCamS 10s ease-in-out .9s infinite alternate; }
+@keyframes phoneCamS { 0% { transform: rotate(-6deg) scale(.95); } 50% { transform: rotate(10deg) scale(1.18) translate(6%, -8%); } 100% { transform: rotate(-3deg) scale(1); } }
+.sc-b, .sc-b.me { align-self: flex-start; font-family: var(--font-cond); font-stretch: condensed; font-weight: 700; color: #1c2a5c; background: color-mix(in srgb, var(--c1) 18%, #8ea2d8); border: 0; border-radius: 12px; }
+.sc-b.me { background: color-mix(in srgb, var(--c1) 18%, #a9b8e2); }
+.sc-b.typing i { background: #1c2a5c; }
+body.np-focus .sc-panel-messages { --sa: 135deg; background: repeating-linear-gradient(var(--sa), color-mix(in srgb, var(--c1) 22%, #8d9fcc) 0 44px, #f7f8fc 44px 88px); animation: panelIn .8s var(--ease) both, msgStripes 9s ease-in-out infinite alternate; }
+
+/* Kinetic additions for Boxed (wave) and Highlight (spaced, disc, the next line) */
+.L-wave { display: grid; place-items: center; font-family: var(--font-serif); font-weight: 700; font-size: min(var(--ws), 52cqh); line-height: 1; }
+.L-wave .kw { grid-area: 1 / 1; display: none; }
+.L-wave .kw.cur { display: inline-block; }
+.L-wave .kw b { translate: 0 var(--wy); }
+.kx-shot:not(.cam-band) .L-wave .kw.on b { animation: kxWaveIn .55s var(--spring) calc(var(--k, 0) * 45ms) backwards; }
+@keyframes kxWaveIn { from { opacity: 0; translate: 0 calc(var(--wy) + .6em); scale: 1 1.6; filter: blur(5px); } }
+.cam-wave { animation: kxTilt 6s ease-in-out infinite alternate; }
+.L-spaced { display: grid; place-items: center; }
+.kx-sp { max-width: 92cqw; text-align: center; font-family: var(--font-round); font-weight: 800; font-size: calc(var(--fs) * .8); letter-spacing: .9em; line-height: 1.5; transition: letter-spacing .7s var(--ease); }
+.cam-spaced { animation: kxZoom 8s ease-out both; }
+.L-disc { display: grid; place-items: center; }
+.kx-dsc { position: relative; width: 58cqmin; height: 58cqmin; border-radius: 50%; display: grid; place-items: center; background: var(--box); color: var(--boxink); box-shadow: 0 0 0 1.4cqmin color-mix(in srgb, var(--box) 35%, transparent); animation: kxDiscIn .8s var(--spring) both; }
+.kx-dsc.beat { animation: kxBeat .4s var(--spring); }
+@keyframes kxBeat { from { scale: 1.1; } }
+.kx-dw { max-width: 46cqmin; text-align: center; font-family: var(--font-round); font-weight: 800; font-size: min(calc(var(--fs) * 1.1), 10cqmin); line-height: 1.05; text-transform: none; }
+.kx-dpop { display: inline-block; animation: kxPop .45s var(--spring); }
+.kx-dots { position: absolute; bottom: 8cqmin; display: flex; gap: 1.4cqmin; animation: kxSpin 3s linear infinite; }
+.kx-dots b { width: 1.6cqmin; height: 1.6cqmin; border-radius: 50%; background: currentColor; opacity: .7; }
+.cam-disc { animation: kxDrift 7s ease-in-out infinite alternate; }
+.kx[data-set="highlight"] .L-ticker .kw.f0, .kx[data-set="highlight"] .L-ticker .kw.f2 { font-family: var(--font-round); font-weight: 800; font-style: normal; text-transform: none; }
+.kx[data-set="highlight"] .kx-shot { text-shadow: .03em .05em 0 rgba(255, 255, 255, .55), .05em .07em 0 rgba(10, 14, 40, .18); }
+.kx-next { position: absolute; left: 4cqw; right: 4cqw; bottom: 3cqh; z-index: 2; text-align: center; font-family: var(--font-round); font-weight: 800; font-size: clamp(14px, 3cqw, 30px); color: var(--ink); opacity: .45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kx-next.in { animation: kxNextIn .6s var(--ease) both; }
+@keyframes kxNextIn { from { opacity: 0; translate: 0 .6em; filter: blur(6px); } }

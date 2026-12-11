@@ -770,7 +770,7 @@ function nowPlayingLayout() {
 // Scale the lyric scene to fill the right side.
 function fitScene() {
   const el = $('#ambientLyric'), fit = el?.querySelector('.sc-fit'); if (!fit) return;
-  if (el.dataset.scene === 'boxed') return; // Boxed fills the whole window instead
+  if (KX_SCENES.includes(el.dataset.scene)) return; // Boxed and Highlight fill the whole window instead
   if (!document.body.classList.contains('np-focus')) { fit.style.transform = ''; return; }
   const box = el.getBoundingClientRect(), w = fit.offsetWidth, h = fit.offsetHeight;
   if (!w || !h) return;
@@ -1372,24 +1372,11 @@ function tickFx(i, ms) {
 const later = (fn, ms) => setTimeout(fn, ms);
 const splitWords = (t) => (t || '').split(/\s+/).filter(Boolean);
 const FX = {
-  // Karaoke: the song scrolls up line by line; the line being sung is bold and the current
-  // word sits in a colored pill that hops from word to word.
+  // Highlight, after its reference clip: a growing row of words with a box on the one being sung,
+  // a spinning ring, letters that close up, a popping disc; the next line waits underneath.
   highlight: {
-    build(box, L) {
-      box.innerHTML = `<div class="fx-highlight"><div class="hl-scroll">${L.map((l, k) => `<div class="hl-row" data-k="${k}">${
-        splitWords(l.text).map((x, n) => `<span data-n="${n}">${esc(x)}</span>`).join(' ') || '<span class="note">♪</span>'}</div>`).join('')}</div></div>`;
-    },
-    update(box, { i, hw: w }) {
-      const rows = $$('.hl-row', box);
-      rows.forEach((r, k) => {
-        const d = Math.abs(k - i);
-        r.className = `hl-row ${k === i ? 'cur' : k < i ? 'past' : 'next'}`; r.style.setProperty('--d', Math.min(d, 5));
-      });
-      const cur = rows[i];
-      if (cur) $$('span', cur).forEach((sp, n) => { sp.classList.toggle('sung', n < w); sp.classList.toggle('hl', n === w); });
-      const ref = cur || rows[0];
-      if (ref) $('.hl-scroll', box).style.transform = `translateY(${-(ref.offsetTop + ref.offsetHeight / 2)}px)`;
-    }
+    build(box) { Kinetic.mount(box, 'highlight'); },
+    update(box, ctx) { Kinetic.update(box, { ...ctx, set: 'highlight' }); }
   },
   // Big chunky words in groups of three; each new word bounces in with a burst of sparkles.
   pop: {
@@ -1432,8 +1419,8 @@ const FX = {
   },
   // Kinetic type, like the reference edits: every line gets its own look (see Kinetic below).
   boxed: {
-    build(box) { Kinetic.mount(box); },
-    update(box, ctx) { Kinetic.update(box, ctx); }
+    build(box) { Kinetic.mount(box, 'boxed'); },
+    update(box, ctx) { Kinetic.update(box, { ...ctx, set: 'boxed' }); }
   },
   // A phone flies in and sways; the lyrics arrive as chat bubbles two words at a time.
   messages: {
@@ -1513,42 +1500,56 @@ function renderAmb(el, words, fresh) {
 //   band    - a band slides across with waving letters, over crossing bands and a spinning star
 //   grid    - a moving 3D grid floor with album covers zooming through it
 // Words appear when they're actually sung (hw), so the look changes just before the line starts.
-const KX_LAYOUTS = ['cursor', 'stack', 'scatter', 'ring', 'ticker', 'bracket', 'band', 'grid'];
+const KX_SETS = {
+  boxed: ['cursor', 'scatter', 'wave', 'bracket', 'stack'],                  // clip 2
+  highlight: ['ticker', 'ring', 'spaced', 'disc', 'band', 'grid']            // clip 3 and what follows it
+};
+const KX_LAYOUTS = [...KX_SETS.boxed, ...KX_SETS.highlight];
+const KX_SCENES = ['boxed', 'highlight'];
 const KX_TONES = ['light', 'lav', 'mid', 'white', 'dark'];
 const KX_CALM_TONES = ['lav', 'mid', 'dark', 'deep']; // darker set when the clock and list sit on top
 const kxRnd = (seed) => { const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 const kxLetters = (word, style) => [...word].map((ch, k) => `<b style="--k:${k};${style ? style(k) : ''}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('');
 const Kinetic = {
-  mount(host) {
-    host.innerHTML = `<div class="kx" data-tone="light">
+  mount(host, set = 'boxed') {
+    host.innerHTML = `<div class="kx" data-tone="light" data-set="${set}">
       <div class="kx-bg"></div><div class="kx-wipe"></div>
       <div class="kx-grid"><div class="kx-plane"></div></div>
       <div class="kx-rain">${Array.from({ length: 12 }, (_, n) => `<i style="--x:${(n * 29 + 7) % 100}%;--d:${((n * 0.37) % 1.8).toFixed(2)}s;--h:${40 + (n * 17) % 70}px"></i>`).join('')}</div>
       <div class="kx-deco"></div>
-      <div class="kx-area"><div class="kx-stage"></div></div>
+      <div class="kx-area"><div class="kx-stage"></div>${set === 'highlight' ? '<div class="kx-next"></div>' : ''}</div>
     </div>`;
-    host._kx = { i: null, tone: -1, layout: -1 };
+    host._kx = { i: null, tone: -1, layout: '', set };
   },
-  update(host, { L, i, hw, words, calm }) {
-    if (!host.querySelector('.kx') || !host._kx) this.mount(host);
+  update(host, { L, i, hw, words, calm, set = 'boxed' }) {
+    if (!host.querySelector('.kx') || host._kx?.set !== set) this.mount(host, set);
     const s = host._kx, root = host.querySelector('.kx');
     if (s.i !== i) this.newLine(root, s, L, i, words, calm);
     if (s.shown !== hw) { s.shown = hw; this.reveal(root, s, hw); }
   },
   newLine(root, s, L, i, words, calm) {
     s.i = i; s.shown = -2; s.words = words;
-    // Every song walks through all eight shots in its own shuffled order, so no two lines in a
-    // row look the same and every look turns up.
-    const song = String(lyricState.forId || '');
-    if (s.song !== song) { s.song = song; let h = 7; for (const ch of song) h = (h * 31 + ch.charCodeAt(0)) % 100003; s.perm = KX_LAYOUTS.map((_, k) => k).sort((x, y) => kxRnd(h + x * 3) - kxRnd(h + y * 3)); }
-    let li = window.__kxForce ?? s.perm[((i % 8) + 8) % 8];
-    if (li === s.layout && window.__kxForce == null) li = s.perm[(((i + 1) % 8) + 8) % 8];
-    if (!words.length) li = 0;
-    s.layout = li; const layout = KX_LAYOUTS[li];
+    // Every song walks through all of this style's shots in its own shuffled order, so no two
+    // lines in a row look the same and every look turns up.
+    const list = KX_SETS[s.set] || KX_SETS.boxed, N = list.length;
+    const song = String(lyricState.forId || '') + s.set;
+    if (s.song !== song) { s.song = song; let h = 7; for (const ch of song) h = (h * 31 + ch.charCodeAt(0)) % 100003; s.perm = list.map((_, k) => k).sort((x, y) => kxRnd(h + x * 3) - kxRnd(h + y * 3)); }
+    const force = window.__kxForce;
+    let layout = list[s.perm[((i % N) + N) % N]];
+    if (layout === s.layout) layout = list[s.perm[(((i + 1) % N) + N) % N]];
+    if (typeof force === 'string' && list.includes(force)) layout = force;
+    else if (typeof force === 'number' && list[force]) layout = list[force];
+    if (!words.length) layout = list[0];
+    s.layout = layout;
+    const next = root.querySelector('.kx-next');
+    if (next) { next.textContent = L[i + 1]?.text || ''; next.classList.remove('in'); void next.offsetWidth; next.classList.add('in'); }
     // new background: a different tone, brought in by a wipe
     const tones = calm ? KX_CALM_TONES : KX_TONES;
     let t = Math.floor(kxRnd(i + 7) * tones.length); if (tones[t] === root.dataset.tone) t = (t + 1) % tones.length;
-    this.wipe(root, tones[t], i);
+    let tone = tones[t];
+    if (layout === 'wave') tone = calm ? 'deep' : 'dark'; // the giant word sits on a dark slab
+    if (tone === root.dataset.tone && layout === 'wave') tone = calm ? 'dark' : 'deep';
+    this.wipe(root, tone, i, s.set === 'highlight' ? (kxRnd(i + 3) < 0.6 ? 'circle' : 'bars') : null);
     root.dataset.layout = layout;
     // the old line leaves the way its shot ends; old sparkles go too
     const stage = root.querySelector('.kx-stage');
@@ -1558,7 +1559,7 @@ const Kinetic = {
     const deco = root.querySelector('.kx-deco');
     const spark = (n) => `<i class="kx-spark" style="left:${8 + kxRnd(i * 5 + n) * 80}%;top:${10 + kxRnd(i * 7 + n) * 70}%;--s:${0.7 + kxRnd(i + n) * 0.8};--dl:${n * 0.25}s">✦</i>`;
     deco.insertAdjacentHTML('beforeend', spark(1) + spark(2) + (layout === 'band' ? '<i class="kx-x a"></i><i class="kx-x b"></i><i class="kx-bigstar">✦</i>' : '')
-      + (layout === 'cursor' || layout === 'ticker' ? '<i class="kx-vbar"></i>' : ''));
+      + (layout === 'cursor' || layout === 'ticker' || layout === 'spaced' ? '<i class="kx-vbar"></i>' : ''));
     // the shot itself
     const chars = Math.max(6, words.join(' ').length);
     const shot = document.createElement('div');
@@ -1587,6 +1588,15 @@ const Kinetic = {
       html = '<div class="kx-line L-bracket"><div class="kx-bk"><i class="kx-ib"></i><div class="kx-bwrap"></div></div></div>';
     } else if (layout === 'band') {
       html = `<div class="kx-line L-band"><div class="kx-bandbar">${words.map((x, n) => kw(x, n, kxLetters(x.toUpperCase()))).join('<i class="sp"></i>')}</div></div>`;
+    } else if (layout === 'wave') {
+      // one giant word at a time, its letters bobbing at different heights
+      const longest = Math.max(3, ...words.map((x) => x.length));
+      html = `<div class="kx-line L-wave" style="--ws:${Math.min(30, 120 / longest).toFixed(2)}cqw">${words.map((x, n) => kw(x, n, kxLetters(x.toUpperCase(), (k) => `--wy:${((kxRnd(n * 11 + k + i) - 0.5) * 0.45).toFixed(2)}em`))).join('')}</div>`;
+    } else if (layout === 'spaced') {
+      // widely spaced letters that pull together as the line is sung
+      html = `<div class="kx-line L-spaced"><div class="kx-sp">${words.map((x, n) => kw(x, n)).join(' ')}</div></div>`;
+    } else if (layout === 'disc') {
+      html = '<div class="kx-line L-disc"><div class="kx-dsc"><div class="kx-dw"></div><i class="kx-dots"><b></b><b></b><b></b></i></div></div>';
     } else if (layout === 'grid') {
       html = `<div class="kx-line L-grid"><div class="kx-gwords">${words.map((x, n) => kw(x, n, kxLetters(x.toUpperCase(), (k) => `--wy:${(Math.sin(k * 1.3 + n) * 0.25).toFixed(2)}em`))).join(' ')}</div></div>`;
     }
@@ -1594,18 +1604,18 @@ const Kinetic = {
     stage.appendChild(shot);
     s.shot = shot;
   },
-  wipe(root, tone, i) {
+  wipe(root, tone, i, kind) {
     const wipe = root.querySelector('.kx-wipe');
     wipe.dataset.tone = tone;
     wipe.style.setProperty('--ox', `${20 + kxRnd(i + 5) * 60}%`); wipe.style.setProperty('--oy', `${20 + kxRnd(i + 9) * 60}%`);
-    wipe.className = `kx-wipe ${['circle', 'bars', 'slice', 'split'][Math.floor(kxRnd(i + 3) * 4)]}`;
+    wipe.className = `kx-wipe ${kind || ['circle', 'bars', 'slice', 'split'][Math.floor(kxRnd(i + 3) * 4)]}`;
     void wipe.offsetWidth; wipe.classList.add('go');
     clearTimeout(root._wt);
     root._wt = setTimeout(() => { root.dataset.tone = tone; wipe.className = 'kx-wipe'; }, 700);
   },
   reveal(root, s, hw) {
     const shot = s.shot; if (!shot) return;
-    const layout = KX_LAYOUTS[s.layout], words = s.words;
+    const layout = s.layout, words = s.words;
     shot.querySelectorAll('.kw[data-n]').forEach((el) => {
       const n = Number(el.dataset.n);
       el.classList.toggle('on', n <= hw); el.classList.toggle('cur', n === hw); el.classList.toggle('old', n < hw);
@@ -1620,6 +1630,15 @@ const Kinetic = {
     } else if (layout === 'scatter') {
       const g = shot.querySelector('.kx-ghost');
       if (g && hw >= 0) { g.textContent = words[hw]; g.classList.remove('go'); void g.offsetWidth; g.classList.add('go'); }
+    } else if (layout === 'spaced') {
+      const sp = shot.querySelector('.kx-sp');
+      if (sp) sp.style.letterSpacing = `${(0.05 + 0.85 * (1 - (hw + 1) / words.length)).toFixed(2)}em`;
+    } else if (layout === 'disc') {
+      const d = shot.querySelector('.kx-dsc'), dw = shot.querySelector('.kx-dw');
+      if (d && dw && hw >= 0) {
+        dw.innerHTML = `<span class="kx-dpop">${esc(words.slice(Math.max(0, hw - 1), hw + 1).join(' '))}</span>`;
+        d.classList.remove('beat'); void d.offsetWidth; d.classList.add('beat');
+      }
     } else if (layout === 'ring') {
       shot.querySelectorAll('.kx-ringtxt b').forEach((b) => b.classList.toggle('lit', Number(b.dataset.n) <= hw));
       const c = shot.querySelector('.kx-center');
@@ -1672,28 +1691,12 @@ const SCENES = {
     }
   },
   highlight: {
-    html: '<div class="amb-scene sc-karaoke"></div>',
-    // The current line and the next one. One highlight pill sits on the word being sung right now
-    // and slides to the next word; it's built once per line so it never jumps or flickers.
-    update(root, { L, i, hw, words, lineChanged }) {
-      if (lineChanged || !root.querySelector('.sc-row.cur')) {
-        root.innerHTML = `<div class="sc-row cur in"><i class="sc-pill"></i>${words.map((x) => `<span>${esc(x)}</span>`).join(' ') || '♪'}</div>`
-          + (L[i + 1]?.text ? `<div class="sc-row next">${esc(L[i + 1].text)}</div>` : '');
-      }
-      const row = root.querySelector('.sc-row.cur'), pill = row.querySelector('.sc-pill');
-      const spans = [...row.querySelectorAll('span')];
-      spans.forEach((sp, n) => { sp.classList.toggle('sung', n < hw); sp.classList.toggle('on', n === hw); });
-      const sp = spans[hw];
-      if (!sp) { pill.style.opacity = '0'; return; }
-      const first = pill.style.opacity !== '1';
-      if (first) pill.style.transition = 'none'; // appear on the first word, then glide
-      Object.assign(pill.style, { left: `${sp.offsetLeft - 4}px`, top: `${sp.offsetTop}px`, width: `${sp.offsetWidth + 8}px`, height: `${sp.offsetHeight}px`, opacity: '1' });
-      if (first) { void pill.offsetWidth; pill.style.transition = ''; }
-    }
+    html: '<div class="amb-scene kx-host"></div>',
+    update(root, ctx) { Kinetic.update(root, { ...ctx, calm: true, set: 'highlight' }); }
   },
   boxed: {
     html: '<div class="amb-scene kx-host"></div>',
-    update(root, ctx) { Kinetic.update(root, { ...ctx, calm: true }); }
+    update(root, ctx) { Kinetic.update(root, { ...ctx, calm: true, set: 'boxed' }); }
   },
   pop: {
     html: '<div class="amb-scene sc-pop"><i class="sc-blob a"></i><i class="sc-blob b"></i><div class="sc-words"></div></div>',

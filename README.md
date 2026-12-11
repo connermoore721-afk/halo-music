@@ -49,7 +49,11 @@ Halo plays music **by itself**. You don't need to open the Spotify app. It shows
 
 **Now-playing view**: 3 seconds after you stop scrolling while a song plays, only the playing cover stays, on the left, and the lyrics fill the right side. Scroll to bring the whole cover flow back.
 
-**Lyric styles**: Word (the default) keeps the music video behind everything. The other styles (Highlight, Pop, Page, Boxed, Messages) turn the video off and fill the right side with their own animated scene.
+**Lyric styles**: Word (the default) keeps the music video behind everything. The other styles turn the video off and fill the right side with their own animated scene; Boxed and Highlight fill the whole window behind the cover.
+
+- **Boxed**: kinetic type. A cursor types the line into boxes, words get thrown around, one giant word bobs on a dark slab, a word spins between I-beams, and rows stack up.
+- **Highlight**: a row of words grows with a box on the word being sung, then a spinning ring, letters that close up, a popping disc, a crossed band and a moving grid. The next line waits at the bottom.
+- **Messages**: a phone on swinging blue stripes; the camera tilts and pushes in as the lyrics arrive as chat bubbles.
 
 **Play in Halo**: Spotify only streams into apps with a production Widevine signature. Without it, Halo shows a message instead of opening the Spotify app. To play through the Spotify app, turn Play in Halo off.
 
