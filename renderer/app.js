@@ -1704,7 +1704,9 @@ const Kinetic = {
     const chars = Math.max(6, words.join(' ').length);
     const shot = document.createElement('div');
     shot.className = `kx-shot cam-${layout}`;
-    shot.style.setProperty('--fs', `${Math.min(13, 150 / chars).toFixed(2)}cqw`);
+    // the band wraps long lines onto two rows, so it can use bigger type than one long row
+    const perRow = layout === 'band' && chars > 26 ? chars / 2 : chars;
+    shot.style.setProperty('--fs', `${Math.min(13, 150 / Math.max(6, perRow)).toFixed(2)}cqw`);
     const kw = (x, n, inner) => `<span class="kw" data-n="${n}">${inner ?? kxLetters(x)}</span>`;
     let html = '';
     if (!words.length) html = '<div class="kx-line L-cursor"><div class="kx-row"><span class="kw on cur">• • •</span></div></div>';

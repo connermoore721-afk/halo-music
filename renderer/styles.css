@@ -847,7 +847,7 @@ body.ly-fx-messages .ly-meta, body.ly-fx-messages .ly-close { color: #14141a; }
 
 /* ---------- Lyric beside the cover: a small scene for each style ---------- */
 #ambientLyric[data-scene] { font-family: var(--font-display); font-size: 16px; line-height: 1.2; letter-spacing: 0; text-shadow: none; transform: translateY(-50%) rotate(-3deg); }
-#ambientLyric[data-scene]:not([data-scene="boxed"]):not([data-scene="highlight"]) span { display: inline; margin: 0; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: inherit; animation: none; }
+#ambientLyric[data-scene]:where(:not([data-scene="boxed"]):not([data-scene="highlight"])) span { /* :where keeps this weak, so each scene's own word styles (Page marker, Pop) still win */ display: inline; margin: 0; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: inherit; animation: none; }
 .amb-scene { position: relative; }
 
 /* Messages: a phone with chat bubbles */
@@ -1100,7 +1100,7 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 
 /* band: a strip across with waving letters */
 .L-band { width: 100cqw; display: grid; place-items: center; }
-.kx-bandbar { width: 120cqw; padding: 2cqh 0; text-align: center; background: var(--bg); box-shadow: 0 0 0 3px var(--ink); font-size: calc(var(--fs) * .85); font-family: var(--font-display); font-weight: 900; letter-spacing: .14em; white-space: nowrap; animation: kxBand .6s var(--ease) .1s both; }
+.kx-bandbar { width: 120cqw; padding: 2cqh 18cqw; box-sizing: border-box; text-align: center; background: var(--bg); box-shadow: 0 0 0 3px var(--ink); font-size: calc(var(--fs) * .8); line-height: 1.3; font-family: var(--font-display); font-weight: 900; letter-spacing: .14em; white-space: normal; /* long lines wrap inside the band instead of running off the side */ animation: kxBand .6s var(--ease) .1s both; }
 .kx-bandbar .sp { display: inline-block; width: .5em; }
 .L-band .kw b { animation: kxWave 1.6s ease-in-out calc(var(--k) * 90ms) infinite; }
 .L-band .kw.cur { color: var(--box); }
