@@ -1487,7 +1487,7 @@ const FX = {
         const n = sp.dataset.n === 'end' ? words.length - 1 : Number(sp.dataset.n);
         if (n <= w && !sp.classList.contains('on')) { sp.classList.add('on'); burst(sp); }
       });
-      function leave(el) { if (el.classList.contains('leave')) return; el.classList.add('leave'); later(() => el.remove(), 600); }
+      function leave(el) { if (el.classList.contains('leave')) return; el.classList.add('leave'); later(() => el.remove(), 320); }
     }
   },
   // The whole song as a book page; a highlighter sweeps over each word, the sung text inks in.
@@ -1598,8 +1598,8 @@ const KX_CALM_TONES = ['lav', 'mid', 'dark', 'deep']; // darker set when the clo
 const kxRnd = (seed) => { const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 const kxLetters = (word, style) => [...word].map((ch, k) => `<b style="--k:${k};${style ? style(k) : ''}">${ch === ' ' ? '&nbsp;' : esc(ch)}</b>`).join('');
 const Kinetic = {
-  mount(host, set = 'boxed') {
-    host.innerHTML = `<div class="kx" data-tone="light" data-set="${set}">
+  mount(host, set = 'boxed', calm = false) {
+    host.innerHTML = `<div class="kx" data-tone="${calm ? 'mid' : 'light'}" data-set="${set}">
       <div class="kx-bg"></div><div class="kx-wipe"></div>
       <div class="kx-grid"><div class="kx-plane"></div></div>
       <div class="kx-rain">${Array.from({ length: 12 }, (_, n) => `<i style="--x:${(n * 29 + 7) % 100}%;--d:${((n * 0.37) % 1.8).toFixed(2)}s;--h:${40 + (n * 17) % 70}px"></i>`).join('')}</div>
@@ -1609,9 +1609,11 @@ const Kinetic = {
     host._kx = { i: null, tone: -1, layout: '', set };
   },
   update(host, { L, i, hw, words, calm, set = 'boxed' }) {
-    if (!host.querySelector('.kx') || host._kx?.set !== set) this.mount(host, set);
+    if (!host.querySelector('.kx') || host._kx?.set !== set) this.mount(host, set, calm);
     const s = host._kx, root = host.querySelector('.kx');
-    if (s.i !== i) this.newLine(root, s, L, i, words, calm);
+    // a line never flicks back to the one before for a moment (that stacked two shots up)
+    if (s.i != null && i === s.i - 1 && performance.now() - (s.at || 0) < 1500) return;
+    if (s.i !== i) { s.at = performance.now(); this.newLine(root, s, L, i, words, calm); }
     if (s.shown !== hw) { s.shown = hw; this.reveal(root, s, hw); }
   },
   newLine(root, s, L, i, words, calm) {
@@ -1713,7 +1715,6 @@ const Kinetic = {
     if (layout === 'cursor') {
       const caret = shot.querySelector('.kx-caret');
       if (caret && cur) Object.assign(caret.style, { left: `${cur.offsetLeft + cur.offsetWidth + 4}px`, top: `${cur.offsetTop}px`, height: `${cur.offsetHeight}px`, opacity: '1' });
-      if (hw === words.length - 1) setTimeout(() => shot.querySelector('.L-cursor')?.classList.add('split'), 450);
     } else if (layout === 'stack') {
       shot.querySelectorAll('.kx-srow').forEach((r) => r.classList.toggle('done', [...r.querySelectorAll('.kw')].every((x) => x.classList.contains('on'))));
     } else if (layout === 'scatter') {
@@ -1797,6 +1798,10 @@ const SCENES = {
         host.dataset.k = k;
         host.style.setProperty('--tilt', `${((i + cs) % 3 - 1) * 5}deg`);
         host.innerHTML = words.slice(cs, cs + 3).map((x, n) => `<span class="s${(n + i) % 3}" data-n="${cs + n}">${esc(x)}</span>`).join(' ');
+        // size the chunk so its longest word fits the card (long words used to run off the edge)
+        let fs = 46; host.style.fontSize = '46px';
+        const fits = () => [...host.children].every((sp) => sp.offsetWidth <= 250) && host.scrollWidth <= 270;
+        while (!fits() && fs > 16) { fs -= 3; host.style.fontSize = `${fs}px`; }
       }
       $$('span[data-n]', host).forEach((sp) => { if (Number(sp.dataset.n) <= w && !sp.classList.contains('on')) { sp.classList.add('on'); burst(sp); } });
     }

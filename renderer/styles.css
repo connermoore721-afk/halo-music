@@ -489,10 +489,10 @@ body.ly-lines-mode .ly-word-stage { display: none; }
   font-family: var(--font-serif); font-weight: 700; font-size: clamp(26px, 3.2vw, 54px); line-height: 1.02; letter-spacing: -.02em;
   transform: rotate(-6deg); text-shadow: 0 6px 30px rgba(0, 0, 0, .35);
 }
-#ambientLyric span { display: inline-block; margin-right: .22em; background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--c3) 60%, #fff)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-#ambientLyric.fresh span { animation: amb .7s var(--spring) both; }
-#ambientLyric span:nth-child(even) { background: linear-gradient(180deg, color-mix(in srgb, var(--c2) 70%, #fff), var(--c2)); -webkit-background-clip: text; background-clip: text; }
-#ambientLyric.leave span { animation: ambOut .45s var(--ease) both; }
+#ambientLyric:not([data-scene]) span { display: inline-block; margin-right: .22em; background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--c3) 60%, #fff)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+#ambientLyric.fresh:not([data-scene]) span { animation: amb .7s var(--spring) both; }
+#ambientLyric:not([data-scene]) span:nth-child(even) { background: linear-gradient(180deg, color-mix(in srgb, var(--c2) 70%, #fff), var(--c2)); -webkit-background-clip: text; background-clip: text; }
+#ambientLyric.leave:not([data-scene]) span { animation: ambOut .45s var(--ease) both; }
 body.no-ambient #ambientLyric, body.no-flow #ambientLyric { display: none; }
 body.ly-sans #ambientLyric { font-family: var(--font-display); font-weight: 800; }
 @keyframes amb { from { opacity: 0; transform: translateY(18px) scale(.8); filter: blur(10px); } }
@@ -792,7 +792,7 @@ body.ly-sans .hl-row { font-family: var(--font-display); }
 .pop-blob.c { background: var(--c2); right: -20vmax; top: -35vmax; opacity: .4; animation: drift3 13s ease-in-out infinite alternate; }
 .pop-chunks { position: relative; width: 88vw; height: 60vh; display: grid; place-items: center; }
 .pop-chunk { grid-area: 1 / 1; max-width: 80vw; text-align: center; transform: rotate(var(--tilt)); font-family: var(--font-display); font-weight: 900; letter-spacing: -.035em; line-height: .92; font-size: clamp(56px, 9vw, 150px); transition: transform .6s var(--ease), opacity .5s, filter .5s; }
-.pop-chunk.leave { opacity: 0; transform: rotate(var(--tilt)) scale(1.35) translateY(-8vh); filter: blur(14px); }
+.pop-chunk.leave { opacity: 0; transform: rotate(var(--tilt)) scale(.85) translateY(-26vh); filter: blur(14px); transition: transform .3s var(--ease), opacity .2s, filter .2s; } /* clears out fast so words never sit on each other */
 .pw { position: relative; display: inline-block; opacity: 0; transform: translateY(30px) scale(.4) rotate(-8deg); background: linear-gradient(180deg, #fff 15%, color-mix(in srgb, var(--c1) 55%, #fff)); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 10px 36px color-mix(in srgb, var(--c1) 65%, transparent)); }
 .pw.s1 { font-size: .72em; vertical-align: .35em; } .pw.s2 { font-size: 1.12em; }
 .pw.on { opacity: 1; transform: none; transition: opacity .2s, transform .55s var(--spring); }
@@ -847,7 +847,7 @@ body.ly-fx-messages .ly-meta, body.ly-fx-messages .ly-close { color: #14141a; }
 
 /* ---------- Lyric beside the cover: a small scene for each style ---------- */
 #ambientLyric[data-scene] { font-family: var(--font-display); font-size: 16px; line-height: 1.2; letter-spacing: 0; text-shadow: none; transform: translateY(-50%) rotate(-3deg); }
-#ambientLyric[data-scene] span { display: inline; margin: 0; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: inherit; animation: none; }
+#ambientLyric[data-scene]:not([data-scene="boxed"]):not([data-scene="highlight"]) span { display: inline; margin: 0; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: inherit; animation: none; }
 .amb-scene { position: relative; }
 
 /* Messages: a phone with chat bubbles */
@@ -897,7 +897,7 @@ body.ly-fx-messages .ly-meta, body.ly-fx-messages .ly-close { color: #14141a; }
 .sc-blob { position: absolute; width: 200px; height: 200px; border-radius: 50%; filter: blur(40px); opacity: .7; mix-blend-mode: screen; }
 .sc-blob.a { background: var(--c1); left: 0; top: 10px; animation: drift1 7s ease-in-out infinite alternate; }
 .sc-blob.b { background: var(--c3); right: 0; bottom: 0; animation: drift2 9s ease-in-out infinite alternate; }
-.sc-words { position: relative; text-align: center; transform: rotate(var(--tilt, 0deg)); font-weight: 900; font-size: 46px; line-height: .95; letter-spacing: -.035em; }
+.sc-words { position: relative; justify-self: stretch; max-width: 270px; margin: 0 auto; text-align: center; transform: rotate(var(--tilt, 0deg)); font-weight: 900; font-size: 46px; line-height: .95; letter-spacing: -.035em; }
 #ambientLyric .sc-words span { position: relative; display: inline-block; opacity: 0; transform: translateY(20px) scale(.4) rotate(-8deg); color: #fff; text-shadow: 0 8px 30px color-mix(in srgb, var(--c1) 80%, transparent); }
 #ambientLyric .sc-words span.s1 { font-size: .7em; } #ambientLyric .sc-words span.s2 { font-size: 1.12em; }
 #ambientLyric .sc-words span.on { opacity: 1; transform: none; transition: opacity .2s, transform .5s var(--spring); }
@@ -1026,9 +1026,8 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 .L-cursor .kw { margin: 0 .12em; padding: 0 .12em; transform: translateY(.3em); }
 .L-cursor .kw.on { transform: none; }
 .L-cursor .kw::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--box); transform-origin: left; transform: scaleX(0); transition: transform .35s var(--ease); }
-.L-cursor .kw.cur::before, .L-cursor.split .kw::before { transform: scaleX(1); }
-.L-cursor .kw.cur, .L-cursor.split .kw { color: var(--boxink); }
-.L-cursor.split .kw b { margin: 0 .12em; transition: margin .5s var(--spring); }
+.L-cursor .kw.cur::before { transform: scaleX(1); }
+.L-cursor .kw.cur { color: var(--boxink); }
 .kx-caret { position: absolute; width: .07em; background: var(--ink); opacity: 0; transition: left .3s var(--ease), top .3s var(--ease); animation: kxBlink .8s steps(2) infinite; }
 @keyframes kxBlink { 50% { opacity: .2; } }
 .kx-brk { width: 1.2cqw; height: 22cqh; background: var(--ink); opacity: .85; transform: scaleY(0); animation: kxGrow .5s var(--ease) .2s forwards; }
@@ -1122,6 +1121,8 @@ body:not(.np-focus) #ambientLyric[data-scene] { opacity: 0; }
 .kx-shot { text-shadow: .045em .05em 0 rgba(10, 14, 40, .22); }
 .kx-shot:not(.out) .kx-line { animation: kxShotIn .65s var(--ease) backwards; }
 @keyframes kxShotIn { from { opacity: 0; scale: 1.18; filter: blur(12px); } }
+.kx-shot.out { pointer-events: none; }
+.kx-shot.out .L-wave .kw, .kx-shot.out .L-bracket .kx-bw { display: none; }
 .kx-shot.out .kx-line { filter: blur(16px); transition: transform .45s var(--ease), opacity .35s var(--ease), filter .35s; }
 .kw { filter: blur(5px); transition: opacity .25s, transform .5s var(--spring), color .3s, filter .35s var(--ease); }
 .kw.on { filter: none; }
