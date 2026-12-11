@@ -483,6 +483,7 @@ function onPlayback() {
   $('#tDur').textContent = fmt(item?.duration_ms || 0);
   syncVideo();
 
+  if (p?.is_playing && !p.idle) st.playedHere = true;
   watchForSongEnd(p, item);
   if (!!p?.is_playing !== st.wasPlaying) { st.wasPlaying = !!p?.is_playing; if (st.wasPlaying) scheduleFocus(); else { clearTimeout(focusTimer); document.body.classList.remove('np-focus'); } }
 
@@ -1084,17 +1085,23 @@ function renderAll() { renderFlow(); if (S.showList) renderList(); }
 async function togglePlay() {
   const p = st.playback;
   if (!p?.item) {
-    // Nothing loaded at all: wake the last-used device and let Spotify resume where it left off.
-    try { await ensureDevice({ play: true }); toast('Resuming Spotify'); } catch (e) { if (!e.handled) toast(friendly(e)); }
+    // Nothing loaded at all: wake the last-used device and start its song from the top
+    // (not from wherever it was left last time).
+    try { await ensureDevice({ play: true }); st.playedHere = true; await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }).catch(() => {}); toast('Starting Spotify'); } catch (e) { if (!e.handled) toast(friendly(e)); }
     return refreshSoon(800);
   }
   const playing = p.is_playing;
+  // The song still loaded from last time starts from 0:00, not where it was left off.
+  // (Pausing and playing again while you listen still carries on where you paused.)
+  const fresh = !playing && !st.playedHere;
+  if (fresh) { st.playedHere = true; p.progress_ms = 0; st.fetchedAt = Date.now(); }
   if (playing) st.userPausedAt = Date.now(); // so a pause near the end isn't mistaken for the song finishing
   p.progress_ms = progressNow(); st.fetchedAt = Date.now(); p.is_playing = !playing; onPlayback();
-  if (builtinActive()) { await builtin.player.togglePlay(); return; }
+  if (builtinActive()) { if (fresh) await builtin.player.seek(0).catch(() => {}); await builtin.player.togglePlay(); return; }
   try {
     if (playing) await cmd('/me/player/pause', { method: 'PUT' });
     else {
+      if (fresh) await cmd('/me/player/seek', { method: 'PUT', query: { position_ms: 0 } }).catch(() => {});
       try { await cmd('/me/player/play', { method: 'PUT' }, { quiet403: true }); }
       catch (e) {
         if (e.handled || !p.item?.uri) throw e;
